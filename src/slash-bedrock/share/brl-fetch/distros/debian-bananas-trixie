@@ -1,0 +1,114 @@
+#!/bedrock/libexec/busybox sh
+#
+# Debian Bananas Trixie bootstrap support
+#
+# Debian Trixie arm64 plus the Bananas archive for Apple Silicon packages.
+# The base archive is Debian's own trixie; Bananas supplies linux-asahi and
+# the Asahi mesa drivers through trixie-bananas.
+#
+# Verified sources and trust on 2026-12-20:
+# - https://bananas-archive.debian.net/bananas-archive/bananas-archive-keyring.gpg
+#   sha256 eacb8f280b4b4df3e4b2b8dcce90ead49fb3a17c49aa7e6f228fe650ebd738a9
+# - signer 0D61768E5A01850246E69BDAF58B90AE21076A1A
+# - suite trixie-bananas, component main, architecture arm64
+# - https://wiki.debian.org/Teams/Bananas
+#
+# Updating the key or the archive URL requires re-checking the source and
+# changing the pinned hash below.
+
+# shellcheck source=src/slash-bedrock/libexec/brl-fetch
+. /bedrock/share/brl-fetch/distros/debian
+
+BANANAS_ARCHIVE_URL='https://bananas-archive.debian.net/bananas-archive'
+BANANAS_KEYRING_SHA256='eacb8f280b4b4df3e4b2b8dcce90ead49fb3a17c49aa7e6f228fe650ebd738a9'
+
+inherited_steps=7
+
+asahi_profile() {
+	true
+}
+
+check_supported() {
+	asahi_platform_info
+}
+
+default_release() {
+	echo "trixie"
+}
+
+list_releases() {
+	echo "trixie"
+}
+
+list_architectures() {
+	echo "aarch64"
+}
+
+brl_arch_to_distro() {
+	case "${1}" in
+	aarch64) echo "arm64" ;;
+	*) abort "brl does not know how to translate arch \"${1}\" to Debian Bananas format" ;;
+	esac
+}
+
+asahi_unavailable_reason() {
+	if ! asahi_platform_info; then
+		echo "${ASAHI_PLATFORM_ERROR}"
+		return 1
+	fi
+	return 0
+}
+
+asahi_profile_check() {
+	if ! asahi_platform_info; then
+		fetch_abort "Debian Bananas Trixie requires Apple M with 16 KiB pages: ${ASAHI_PLATFORM_ERROR}"
+	fi
+	if [ "${target_release}" != "trixie" ]; then
+		fetch_abort "Debian Bananas profile only supports trixie, not ${target_release}"
+	fi
+	if [ "${target_arch}" != "aarch64" ] || [ "${distro_arch}" != "arm64" ]; then
+		fetch_abort "Debian Bananas profile only supports aarch64 (Debian arm64)"
+	fi
+}
+
+fetch() {
+	debian_fetch
+
+	step "Adding Debian Bananas archive"
+	if grep -Eq '^[[:space:]]*deb(-src)?[[:space:]].*[[:space:]](testing|unstable|sid|experimental)[[:space:]]' "${target_dir}/etc/apt/sources.list"; then
+		fetch_abort "Debian Bananas profile refuses testing, unstable or experimental repositories"
+	fi
+
+	mkdir -p "${target_dir}/etc/apt/keyrings"
+	keyring="${target_dir}/etc/apt/keyrings/bananas-archive-keyring.gpg"
+	download -q "${BANANAS_ARCHIVE_URL}/bananas-archive-keyring.gpg" "${keyring}"
+	if ! printf '%s  %s\n' "${BANANAS_KEYRING_SHA256}" "${keyring}" | sha256sum -c - >/dev/null; then
+		rm -f "${keyring}"
+		fetch_abort "Downloaded Bananas archive keyring does not match the pinned sha256"
+	fi
+	chown root:root "${keyring}"
+	chmod 0644 "${keyring}"
+
+	printf '%s\n' "deb [signed-by=/etc/apt/keyrings/bananas-archive-keyring.gpg] ${BANANAS_ARCHIVE_URL} trixie-bananas main" >>"${target_dir}/etc/apt/sources.list"
+
+	if ! LANG=C chroot "${target_dir}" /usr/bin/apt-get update; then
+		fetch_abort "Unable to update package lists for the Debian Bananas archive"
+	fi
+	if ! LANG=C chroot "${target_dir}" /usr/bin/apt-cache show linux-image-asahi >/dev/null 2>&1; then
+		fetch_abort "Debian Bananas archive does not provide linux-image-asahi for trixie"
+	fi
+	notice "Debian Bananas archive provides linux-image-asahi for trixie"
+}
+
+asahi_profile_verify() {
+	setup_chroot "${target_dir}"
+	if ! LANG=C chroot "${target_dir}" /bin/sh -c 'true'; then
+		tear_down_chroot "${target_dir}"
+		fetch_abort "Fetched Debian Bananas stratum cannot start /bin/sh"
+	fi
+	if ! LANG=C chroot "${target_dir}" /usr/bin/apt-get --version >/dev/null 2>&1; then
+		tear_down_chroot "${target_dir}"
+		fetch_abort "Fetched Debian Bananas stratum cannot start apt-get"
+	fi
+	tear_down_chroot "${target_dir}"
+}

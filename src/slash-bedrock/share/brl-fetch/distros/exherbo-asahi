@@ -1,0 +1,56 @@
+#!/bedrock/libexec/busybox sh
+#
+# Exherbo Asahi profile
+#
+# Kept unavailable on purpose.  Exherbo publishes an AArch64 stage with only a
+# same-origin sha256sum, no detached signature, and the Exherbo trees do not
+# contain an Asahi kernel or boot chain.  The Asahi userspace packages live
+# only in the third-party mixi dev repository.
+#
+# This profile is visible in `brl fetch --list-asahi` with the reason and
+# refuses a direct fetch before downloading anything.
+
+# shellcheck source=src/slash-bedrock/share/common-code
+. /bedrock/share/common-code
+
+ASAHI_EXHERBO_REASON='Exherbo has no signed AArch64 stage and no verified Asahi kernel or boot-chain package'
+
+asahi_profile() {
+	true
+}
+
+check_supported() {
+	false
+}
+
+default_release() {
+	echo "rolling"
+}
+
+list_releases() {
+	echo "rolling"
+}
+
+list_architectures() {
+	echo "aarch64"
+}
+
+brl_arch_to_distro() {
+	case "${1}" in
+	aarch64) echo "aarch64" ;;
+	*) abort "brl does not know how to translate arch \"${1}\" to Exherbo format" ;;
+	esac
+}
+
+asahi_unavailable_reason() {
+	echo "${ASAHI_EXHERBO_REASON}"
+	return 1
+}
+
+asahi_profile_check() {
+	fetch_abort "${ASAHI_EXHERBO_REASON}"
+}
+
+fetch() {
+	fetch_abort "${ASAHI_EXHERBO_REASON}"
+}

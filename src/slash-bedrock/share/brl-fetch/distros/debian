@@ -82,7 +82,7 @@ list_releases() {
 	done
 }
 
-fetch() {
+debian_fetch() {
 	bootstrap_deps="debootstrap apt dpkg coreutils dash bash grep sed awk perl bzip2 gzip tar gpgv debian-archive-keyring"
 	case "${target_release}" in
 	stretch | buster)
@@ -142,4 +142,8 @@ fetch() {
 	yes "" | LANG=C chroot "${target_dir}" /usr/bin/apt-get update
 	yes "" | LANG=C chroot "${target_dir}" /usr/bin/apt-get install locales-all
 	set -o pipefail
+}
+
+fetch() {
+	debian_fetch
 }

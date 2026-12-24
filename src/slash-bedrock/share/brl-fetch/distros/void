@@ -57,7 +57,7 @@ list_releases() {
 	echo "rolling"
 }
 
-fetch() {
+void_fetch() {
 	# void repo data found at:
 	# ${mirror}/current/aarch64/aarch64-repodata
 	# ${mirror}/current/armv7l-repodata
@@ -103,6 +103,9 @@ fetch() {
 
 	step "Preparing bootstrap software"
 	/bedrock/libexec/zstd -d <"${cache}/xbps.tar.zstd" | tar xf - -C "${bootstrap_dir}"
+	if command -v void_bootstrap_check >/dev/null 2>&1; then
+		void_bootstrap_check
+	fi
 
 	step "Running bootstrap software"
 	set +o pipefail
@@ -121,6 +124,7 @@ fetch() {
 	"void-musl:aarch64") prefix="aarch64" ;;
 	"void-musl:armv7l") prefix="musl" ;;
 	"void-musl:x86_64") prefix="musl" ;;
+	"void-asahi:aarch64") prefix="aarch64" ;;
 	*) abort "unrecognized distro:architecture pair \"${distro}:${distro_arch}\"" ;;
 	esac
 	mkdir -p "${target_dir}/var/db/xbps/https___alpha_de_repo_voidlinux_org_current"
@@ -136,4 +140,8 @@ fetch() {
 		mkdir -p "${target_dir}/etc/zsh/"
 		echo "# File created by Bedrock Linux during stratum fetch" >"${target_dir}/etc/zsh/zshenv"
 	fi
+}
+
+fetch() {
+	void_fetch
 }

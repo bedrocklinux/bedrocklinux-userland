@@ -57,7 +57,7 @@ _brl() {
 	fi
 
 	if [ "${COMP_CWORD}" -eq 1 ]; then
-		opts="${opts} help strat list which fetch"
+		opts="${opts} help strat list which fetch asahi"
 		opts="${opts} remove rename status enable"
 		opts="${opts} disable reename copy hide show"
 		opts="${opts} alias deref update reload"
@@ -113,6 +113,11 @@ _brl() {
 			;;
 		esac
 		;;
+	"asahi")
+		if [ "${COMP_CWORD}" -eq 2 ]; then
+			opts="info doctor check-elf"
+		fi
+		;;
 	"fetch")
 		# no completion for these flags
 		case "${prev}" in
@@ -128,7 +133,7 @@ _brl() {
 		"-m" | "--mirror")
 			return
 			;;
-		"-l" | "--list")
+		"-L" | "--list" | "--list-asahi")
 			return
 			;;
 		"-x" | "--experimental")
@@ -137,7 +142,7 @@ _brl() {
 		*) ;;
 		esac
 		if [ "${COMP_CWORD}" -eq 2 ]; then
-			opts="${opts} $(_brl_unused_all "-l --list" "${COMP_WORDS[@]}")"
+			opts="${opts} $(_brl_unused_all "-L --list --list-asahi" "${COMP_WORDS[@]}")"
 			opts="${opts} $(_brl_unused_all "-x --experimental" "${COMP_WORDS[@]}")"
 		fi
 		opts="${opts} $(_brl_unused_all "-R --releases" "${COMP_WORDS[@]}")"

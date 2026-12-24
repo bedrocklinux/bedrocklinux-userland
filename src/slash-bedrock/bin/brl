@@ -25,6 +25,7 @@ Common commands:
   ${color_cmd}which     ${color_norm}Query which ${color_term}stratum${color_norm} provides object
 
 ${color_term}Strata${color_norm} management commands:
+  ${color_cmd}asahi     ${color_norm}Check Asahi platform state and ELF segments
   ${color_cmd}fetch     ${color_term}Fetch${color_norm} new ${color_term}strata${color_norm}
   ${color_cmd}import    ${color_term}Import${color_norm} new ${color_term}strata${color_norm}
   ${color_cmd}remove    ${color_norm}Remove ${color_term}strata${color_norm} (or ${color_term}aliases${color_norm})
@@ -61,7 +62,7 @@ case "${1:-}" in
 	print_help
 	exit_success
 	;;
-"strat" | "list" | "which" | "fetch" | "import" | "remove" | "rename" | "copy" | "status" | "enable" | "disable" | "repair" | "hide" | "show" | "alias" | "deref" | "apply" | "update" | "version" | "report" | "tutorial")
+"strat" | "list" | "which" | "fetch" | "import" | "remove" | "rename" | "copy" | "status" | "enable" | "disable" | "repair" | "hide" | "show" | "alias" | "deref" | "apply" | "update" | "version" | "report" | "tutorial" | "asahi")
 	backend="/bedrock/libexec/brl-${1}"
 	shift
 	exec "${backend}" "${@}"

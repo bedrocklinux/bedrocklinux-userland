@@ -1,0 +1,174 @@
+#!/bedrock/libexec/busybox sh
+
+asahi_soc_name() {
+	case "${1}" in
+	apple,t8103) echo "M1" ;;
+	apple,t6000) echo "M1 Pro" ;;
+	apple,t6001) echo "M1 Max" ;;
+	apple,t6002) echo "M1 Ultra" ;;
+	apple,t8112) echo "M2" ;;
+	apple,t6020) echo "M2 Pro" ;;
+	apple,t6021) echo "M2 Max" ;;
+	apple,t6022) echo "M2 Ultra" ;;
+	apple,t8122) echo "M3" ;;
+	apple,t6030) echo "M3 Pro" ;;
+	apple,t6031) echo "M3 Max" ;;
+	apple,t6034) echo "M3 Max" ;;
+	*) return 1 ;;
+	esac
+}
+
+# M4 and later are tracked in the tables for a useful refusal, but Asahi Linux
+# does not support their installation yet.
+asahi_soc_known_unsupported_name() {
+	case "${1}" in
+	apple,t8132) echo "M4" ;;
+	apple,t6040) echo "M4 Pro" ;;
+	apple,t6041) echo "M4 Max" ;;
+	apple,t8142) echo "M5" ;;
+	apple,t6050) echo "M5 Pro/Max/Ultra" ;;
+	apple,t6032) echo "M3 Ultra" ;;
+	*) return 1 ;;
+	esac
+}
+
+asahi_soc_supported() {
+	case "${1}" in
+	apple,t8103 | apple,t6000 | apple,t6001 | apple,t6002 | \
+		apple,t8112 | apple,t6020 | apple,t6021 | apple,t6022 | \
+		apple,t8122 | apple,t6030 | apple,t6031 | apple,t6034)
+		return 0
+		;;
+	*)
+		return 1
+		;;
+	esac
+}
+
+# Read the raw NUL-separated compatible property from standard input.  Print
+# "<compatible><TAB><name>" on success or a reason on failure.  Return 2 for
+# missing or truncated data and 1 for a known-incompatible chip.
+asahi_soc_from_compatible() {
+	compatible="$(
+		tr '\000' '\n'
+		printf x
+	)"
+	compatible="${compatible%x}"
+	if [ -z "${compatible}" ]; then
+		echo "Device Tree compatible property is empty"
+		return 2
+	fi
+	case "${compatible}" in
+	*'
+') ;;
+	*)
+		echo "Device Tree compatible property is not NUL terminated"
+		return 2
+		;;
+	esac
+
+	while IFS= read -r id; do
+		if name="$(asahi_soc_name "${id}")"; then
+			if asahi_soc_supported "${id}"; then
+				printf '%s\t%s\n' "${id}" "${name}"
+				return 0
+			fi
+			echo "Apple ${name} (${id}) has no Asahi Linux installer support"
+			return 1
+		fi
+		if name="$(asahi_soc_known_unsupported_name "${id}")"; then
+			echo "Apple ${name} (${id}) has no Asahi Linux installer support"
+			return 1
+		fi
+	done <<EOF
+${compatible}
+EOF
+	echo "no supported Apple M SoC in the Device Tree compatible property"
+	return 1
+}
+
+# Print the kernel page size in bytes.  Return 2 when getconf cannot provide it.
+asahi_page_size() {
+	page_size="$(getconf PAGESIZE 2>/dev/null)" || true
+	case "${page_size}" in
+	'' | *[!0-9]*)
+		echo "kernel page size is unavailable" >&2
+		return 2
+		;;
+	esac
+	printf '%s\n' "${page_size}"
+}
+
+# Check a numeric page size against the first supported version.  Fill
+# ASAHI_PAGE_ERROR on failure.  Return 2 for missing or invalid data and 1 for a
+# confirmed incompatible page size.
+asahi_validate_page_size() {
+	ASAHI_PAGE_ERROR=""
+	case "${1:-}" in
+	'' | *[!0-9]*)
+		ASAHI_PAGE_ERROR="kernel page size is unavailable"
+		return 2
+		;;
+	esac
+	if [ "${1}" != "16384" ]; then
+		ASAHI_PAGE_ERROR="kernel page size is ${1} bytes, expected 16384"
+		return 1
+	fi
+	return 0
+}
+
+# Fill ASAHI_SOC_ID, ASAHI_SOC_NAME and ASAHI_PAGE_SIZE.  On failure fill
+# ASAHI_PLATFORM_ERROR and return 1 for a confirmed incompatibility or 2 for
+# missing data.  No caller may replace the Device Tree paths through the
+# environment.
+# shellcheck disable=SC2034
+asahi_platform_info() {
+	ASAHI_SOC_ID=""
+	ASAHI_SOC_NAME=""
+	ASAHI_PAGE_SIZE=""
+	ASAHI_PLATFORM_ERROR=""
+
+	local system arch dt="" line page_size
+	system="$(uname -s 2>/dev/null || true)"
+	if [ "${system}" != "Linux" ]; then
+		ASAHI_PLATFORM_ERROR="unsupported operating system: ${system:-unknown}"
+		return 1
+	fi
+	arch="$(uname -m 2>/dev/null || true)"
+	if [ "${arch}" != "aarch64" ]; then
+		ASAHI_PLATFORM_ERROR="unsupported architecture: ${arch:-unknown}"
+		return 1
+	fi
+	for candidate in /sys/firmware/devicetree/base/compatible /proc/device-tree/compatible; do
+		if [ -r "${candidate}" ]; then
+			dt="${candidate}"
+			break
+		fi
+	done
+	if [ -z "${dt}" ]; then
+		ASAHI_PLATFORM_ERROR="no readable Device Tree compatible property"
+		return 2
+	fi
+	if ! line="$(asahi_soc_from_compatible <"${dt}")"; then
+		ASAHI_PLATFORM_ERROR="${line}"
+		case "${line}" in
+		*"not NUL terminated"* | *"is empty"*) return 2 ;;
+		esac
+		return 1
+	fi
+	ASAHI_SOC_ID="${line%%	*}"
+	ASAHI_SOC_NAME="${line#*	}"
+	if ! page_size="$(asahi_page_size)"; then
+		ASAHI_PLATFORM_ERROR="kernel page size is unavailable"
+		return 2
+	fi
+	if asahi_validate_page_size "${page_size}"; then
+		:
+	else
+		status=$?
+		ASAHI_PLATFORM_ERROR="${ASAHI_PAGE_ERROR}"
+		return "${status}"
+	fi
+	ASAHI_PAGE_SIZE="${page_size}"
+	return 0
+}

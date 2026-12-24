@@ -1,0 +1,288 @@
+#!/bedrock/libexec/busybox sh
+#
+# brl asahi
+#
+#      This program is free software; you can redistribute it and/or
+#      modify it under the terms of the GNU General Public License
+#      version 2 as published by the Free Software Foundation.
+#
+# Reports Asahi platform state and checks ELF load segments.
+
+# shellcheck source=src/slash-bedrock/share/common-code
+. /bedrock/share/common-code
+
+# shellcheck source=src/slash-bedrock/share/asahi/platform
+. /bedrock/share/asahi/platform
+
+asahi_mount_fstype() {
+	awk -v mp="${1}" '
+		{
+			fs = ""
+			for (i = 7; i <= NF; i++) {
+				if ($i == "-") {
+					fs = $(i + 1)
+					break
+				}
+			}
+			if (fs != "" && $5 == mp) {
+				print fs
+				exit
+			}
+		}
+	' /proc/1/mountinfo
+}
+
+# Print the first vfat mount under /boot as "<mount><TAB><source>".
+asahi_esp_mount() {
+	awk '
+		{
+			sep = 0
+			for (i = 7; i <= NF; i++) {
+				if ($i == "-") {
+					sep = i
+					break
+				}
+			}
+			if (sep != 0 && $(sep + 1) == "vfat" &&
+				($5 == "/boot" || index($5, "/boot/") == 1)) {
+				print $5 "\t" $(sep + 2)
+				exit
+			}
+		}
+	' /proc/1/mountinfo
+}
+
+print_help() {
+	printf "Usage: ${color_cmd}brl asahi ${color_sub}<command>${color_norm}
+
+Commands:
+  ${color_cmd}info       ${color_norm}show SoC, architecture, kernel, page size and init stratum
+  ${color_cmd}doctor     ${color_norm}check boot ownership, FUSE and Asahi services without changing anything
+  ${color_cmd}check-elf ${color_sub}<file|directory>...${color_norm} check ELF segments for the running page size
+"
+}
+
+exit_status() {
+	trap - EXIT
+	exit "${1:-1}"
+}
+
+print_info() {
+	if ! asahi_platform_info; then
+		printf "error: %s\\n" "${ASAHI_PLATFORM_ERROR}" >&2
+		case "${ASAHI_PLATFORM_ERROR}" in
+		*unavailable* | *"no readable"* | *"not NUL terminated"* | *"is empty"*) exit_status 2 ;;
+		esac
+		exit_status 1
+	fi
+	printf "SoC: %s (%s)\\n" "${ASAHI_SOC_NAME}" "${ASAHI_SOC_ID}"
+	printf "architecture: %s\\n" "$(uname -m)"
+	printf "kernel: %s\\n" "$(uname -r)"
+	printf "page size: %s bytes\\n" "${ASAHI_PAGE_SIZE}"
+	if init_stratum="$(deref init 2>/dev/null)"; then
+		printf "init stratum: %s\\n" "${init_stratum}"
+	else
+		printf "init stratum: unavailable\\n"
+	fi
+}
+
+doctor_failed=0
+doctor_missing=0
+
+doctor_ok() {
+	printf "ok: %s\\n" "${*}"
+}
+
+doctor_fail() {
+	printf "fail: %s\\n" "${*}" >&2
+	doctor_failed=$((doctor_failed + 1))
+}
+
+doctor_missing() {
+	printf "missing: %s\\n" "${*}" >&2
+	doctor_missing=$((doctor_missing + 1))
+}
+
+global_path_configured() {
+	cfg_values "global" "${1}" | grep -Fx "${2}" >/dev/null
+}
+
+doctor_platform() {
+	if ! asahi_platform_info; then
+		case "${ASAHI_PLATFORM_ERROR}" in
+		*unavailable* | *"no readable"* | *"not NUL terminated"* | *"is empty"*)
+			doctor_missing "${ASAHI_PLATFORM_ERROR}"
+			;;
+		*)
+			doctor_fail "${ASAHI_PLATFORM_ERROR}"
+			;;
+		esac
+		return
+	fi
+	doctor_ok "platform: ${ASAHI_SOC_NAME} (${ASAHI_SOC_ID}), aarch64, ${ASAHI_PAGE_SIZE}-byte pages"
+}
+
+doctor_init_and_fuse() {
+	if ! init_stratum="$(deref init 2>/dev/null)"; then
+		doctor_missing "no init stratum alias at /bedrock/strata/init"
+		return
+	fi
+	doctor_ok "init stratum: ${init_stratum}"
+
+	if [ -c /dev/fuse ]; then
+		doctor_ok "/dev/fuse is present"
+	else
+		doctor_missing "/dev/fuse is absent"
+	fi
+	if grep -q "\\<fuse\\>" /proc/filesystems; then
+		doctor_ok "the kernel lists fuse"
+	else
+		doctor_missing "the kernel does not list fuse in /proc/filesystems"
+	fi
+	for mount in /bedrock/cross /etc; do
+		fstype="$(asahi_mount_fstype "${mount}")"
+		case "${mount}" in
+		/bedrock/cross) expected="fuse.crossfs" ;;
+		/etc) expected="fuse.etcfs" ;;
+		esac
+		if [ -z "${fstype}" ]; then
+			doctor_missing "nothing is mounted at ${mount}"
+		elif [ "${fstype}" = "${expected}" ]; then
+			doctor_ok "${mount} is ${expected}"
+		else
+			doctor_fail "${mount} is ${fstype}, expected ${expected}"
+		fi
+	done
+}
+
+doctor_boot() {
+	for path in /boot /lib/modules /etc/fstab; do
+		if [ ! -e "${path}" ]; then
+			doctor_missing "${path} does not exist"
+			continue
+		fi
+		case "${path}" in
+		/boot)
+			if global_path_configured "share" "/boot"; then
+				doctor_ok "${path} is configured global"
+			else
+				doctor_fail "${path} is not configured global"
+			fi
+			;;
+		/lib/modules)
+			if global_path_configured "share" "/lib/modules"; then
+				doctor_ok "${path} is configured global"
+			else
+				doctor_fail "${path} is not configured global"
+			fi
+			;;
+		/etc/fstab)
+			if global_path_configured "etc" "fstab"; then
+				doctor_ok "${path} is configured global"
+			else
+				doctor_fail "${path} is not configured global"
+			fi
+			;;
+		esac
+		owner="$(/bedrock/bin/brl which -f "${path}" 2>/dev/null)"
+		if [ "${owner}" = "global" ]; then
+			doctor_ok "${path} resolves as global"
+		elif [ -n "${owner}" ]; then
+			doctor_fail "${path} resolves to stratum ${owner}, expected global"
+		else
+			doctor_missing "could not determine the stratum for ${path}"
+		fi
+	done
+
+	kernel_release="$(uname -r)"
+	if [ -d "/lib/modules/${kernel_release}" ]; then
+		doctor_ok "/lib/modules/${kernel_release} exists"
+	else
+		doctor_missing "/lib/modules/${kernel_release} does not exist"
+	fi
+
+	esp="$(asahi_esp_mount)"
+	if [ -n "${esp}" ]; then
+		esp_path="${esp%%	*}"
+		source="${esp#*	}"
+		doctor_ok "ESP is mounted at ${esp_path} (${source})"
+	else
+		doctor_missing "no vfat ESP mount under /boot"
+	fi
+
+	if find /boot -maxdepth 1 -type f \( -name 'vmlinuz*' -o -name 'Image*' -o -name 'linux-*' \) 2>/dev/null | grep . >/dev/null; then
+		doctor_ok "/boot contains a kernel image"
+	else
+		doctor_missing "/boot contains no recognizable kernel image"
+	fi
+}
+
+doctor_services() {
+	if ! busybox which systemctl >/dev/null 2>&1; then
+		doctor_missing "systemctl is unavailable, cannot read speakersafetyd state"
+		return
+	fi
+	if ! systemctl cat speakersafetyd.service >/dev/null 2>&1; then
+		doctor_missing "speakersafetyd.service is not installed"
+		return
+	fi
+	if systemctl is-active --quiet speakersafetyd.service; then
+		doctor_ok "speakersafetyd.service is active"
+	else
+		doctor_fail "speakersafetyd.service is not active"
+	fi
+	if systemctl is-enabled --quiet speakersafetyd.service; then
+		doctor_ok "speakersafetyd.service is enabled"
+	else
+		doctor_fail "speakersafetyd.service is not enabled"
+	fi
+}
+
+run_doctor() {
+	doctor_platform
+	doctor_init_and_fuse
+	if [ -d /bedrock ] && [ -e /bedrock/bin/brl ]; then
+		doctor_boot
+		doctor_services
+	else
+		doctor_missing "/bedrock is not installed, cannot check strata or boot ownership"
+	fi
+	if [ "${doctor_failed}" -gt 0 ]; then
+		printf "%s checks failed, %s checks could not read data\\n" "${doctor_failed}" "${doctor_missing}" >&2
+		exit_status 1
+	fi
+	if [ "${doctor_missing}" -gt 0 ]; then
+		printf "%s checks could not read data\\n" "${doctor_missing}" >&2
+		exit_status 2
+	fi
+	printf "all checks passed\\n"
+	exit_status 0
+}
+
+handle_help "${@:-}"
+
+case "${1:-}" in
+"info")
+	shift
+	print_info "${@}"
+	;;
+"doctor")
+	shift
+	run_doctor "${@}"
+	;;
+"check-elf")
+	shift
+	if ! page_size="$(asahi_page_size)"; then
+		abort "${ASAHI_PLATFORM_ERROR:-unable to read the kernel page size}"
+	fi
+	if [ ! -x /bedrock/libexec/brl-asahi-check-elf ]; then
+		abort "/bedrock/libexec/brl-asahi-check-elf is not installed"
+	fi
+	exec /bedrock/libexec/brl-asahi-check-elf check-elf --page-size "${page_size}" "${@}"
+	;;
+*)
+	print_help
+	;;
+esac
+
+exit_success

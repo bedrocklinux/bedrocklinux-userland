@@ -1,0 +1,205 @@
+#!/bedrock/libexec/busybox sh
+#
+# Gentoo Asahi bootstrap support
+#
+# A pinned Gentoo arm64 stage3 plus the pinned Asahi overlay.  The stage3 and
+# its metadata are checked against the Gentoo release engineering key; the
+# overlay archive is pinned by commit and sha256.  Boot related packages are
+# masked so later package operations in the stratum do not pull a kernel,
+# bootloader, firmware or hardware service from the host.
+#
+# Verified on 2026-12-21:
+# - stage3 build 20261213T224835Z, stage3-arm64-openrc
+# - https://distfiles.gentoo.org/releases/arm64/autobuilds/20261213T224835Z/
+# - Gentoo release key 13EBBDBEDE7A12775DFDB1BABB572E0E2D182910
+# - overlay https://github.com/chadmed/asahi-overlay at
+#   8703979d0e275f245b190056d8aeb7768affb99d
+# - main tree already contains sys-kernel/asahi-sources, sys-apps/asahi-scripts,
+#   sys-apps/asahi-configs and mesa video_cards_asahi
+
+# shellcheck source=src/slash-bedrock/share/brl-fetch/distros/gentoo
+. /bedrock/share/brl-fetch/distros/gentoo
+
+GENTOO_STAGE3_BUILD='20261213T224835Z'
+GENTOO_STAGE3_FLAVOR='openrc'
+GENTOO_STAGE3_SHA256='e01df9e7e050e3c78a50f1c99337f33269ea395f09380fc56987e33446942718'
+GENTOO_STAGE3_SHA512='b35c683e25c7db800706978a806e8d13bb9edcbba6d365ba5328fd781d23c262798ca385b2619580bc25e2cffafcee9493040dc140dab02843ea8a27860d111a'
+GENTOO_OVERLAY_COMMIT='8703979d0e275f245b190056d8aeb7768affb99d'
+GENTOO_OVERLAY_SHA256='8b15def7f81be3e8c8d1232bb1fed6b7cc4c0b4bf9aff753b0d0e5a0573e33fa'
+GENTOO_KEYRING='/bedrock/share/brl-fetch/keys/gentoo-release.gpg'
+GENTOO_KEYRING_SHA256='8404a5f55908f902452e9398e557fabd246bda9c4ccd91516bc53bbae1169a31'
+
+asahi_profile() {
+	true
+}
+
+check_supported() {
+	asahi_platform_info
+}
+
+list_architectures() {
+	echo "aarch64"
+}
+
+list_mirrors() {
+	echo 'https://distfiles.gentoo.org'
+}
+
+asahi_unavailable_reason() {
+	if ! asahi_platform_info; then
+		echo "${ASAHI_PLATFORM_ERROR}"
+		return 1
+	fi
+	return 0
+}
+
+asahi_profile_check() {
+	asahi_fetch_require_platform
+	if [ "${target_release}" != "rolling" ]; then
+		fetch_abort "Gentoo Asahi only provides the rolling release, not ${target_release}"
+	fi
+	if [ "${target_arch}" != "aarch64" ] || [ "${distro_arch}" != "arm64" ]; then
+		fetch_abort "Gentoo Asahi only supports aarch64"
+	fi
+}
+
+download_pinned() {
+	url="${1}"
+	file="${2}"
+	sum="${3}"
+	if [ -r "${file}" ] && [ "$(sha256sum "${file}" | awk '{print$1}')" = "${sum}" ]; then
+		notice "Using cached ${file}"
+		touch "${file}"
+		return 0
+	fi
+	if [ -r "${file}" ]; then
+		rm -f "${file}"
+	fi
+	if ! download -q "${url}" "${file}"; then
+		fetch_abort "Unable to download ${url}"
+	fi
+	if [ "$(sha256sum "${file}" | awk '{print$1}')" != "${sum}" ]; then
+		rm -f "${file}"
+		fetch_abort "${url} does not match the pinned sha256 ${sum}"
+	fi
+}
+
+# blake2b and sha512 both use 128 hex digits in Gentoo DIGESTS
+gentoo_digest() {
+	awk -v algorithm="$1" -v name="$2" '
+		$1 == "#" { selected = ($2 == algorithm && $3 == "HASH"); next }
+		selected && $2 == name { print $1 }
+	'
+}
+
+fetch() {
+	if ! [ -r "${GENTOO_KEYRING}" ]; then
+		fetch_abort "Gentoo release keyring is missing at ${GENTOO_KEYRING}"
+	fi
+	if [ "$(sha256sum "${GENTOO_KEYRING}" | awk '{print$1}')" != "${GENTOO_KEYRING_SHA256}" ]; then
+		fetch_abort "Gentoo release keyring does not match the pinned sha256"
+	fi
+	gpgv_bin="$(asahi_gpgv)" || fetch_abort "gpgv is required to verify the Gentoo stage3"
+	stage3_name="stage3-arm64-${GENTOO_STAGE3_FLAVOR}-${GENTOO_STAGE3_BUILD}.tar.xz"
+	stage3_url="${target_mirror}/releases/arm64/autobuilds/${GENTOO_STAGE3_BUILD}/${stage3_name}"
+	stage3_cache="${cache}/${stage3_name}"
+
+	step "Verifying Gentoo stage3 metadata"
+	for suffix in sha256 DIGESTS asc; do
+		if ! download -q "${stage3_url}.${suffix}" "${bootstrap_dir}/stage3.${suffix}"; then
+			fetch_abort "Unable to download ${stage3_url}.${suffix}"
+		fi
+	done
+	for suffix in sha256 DIGESTS; do
+		if ! "${gpgv_bin}" --keyring "${GENTOO_KEYRING}" --output - "${bootstrap_dir}/stage3.${suffix}" >"${bootstrap_dir}/verified.${suffix}"; then
+			fetch_abort "Gentoo stage3 ${suffix} metadata failed signature verification"
+		fi
+	done
+	metadata_sha256="$(gentoo_digest SHA256 "${stage3_name}" <"${bootstrap_dir}/verified.sha256")"
+	metadata_sha512="$(gentoo_digest SHA512 "${stage3_name}" <"${bootstrap_dir}/verified.DIGESTS")"
+	if [ "${metadata_sha256}" != "${GENTOO_STAGE3_SHA256}" ] || [ "${metadata_sha512}" != "${GENTOO_STAGE3_SHA512}" ]; then
+		fetch_abort "Signed Gentoo stage3 metadata does not match the pinned build"
+	fi
+
+	step "Downloading Gentoo stage3"
+	download_pinned "${stage3_url}" "${stage3_cache}" "${GENTOO_STAGE3_SHA256}"
+	if ! "${gpgv_bin}" --keyring "${GENTOO_KEYRING}" "${bootstrap_dir}/stage3.asc" "${stage3_cache}" >/dev/null 2>&1; then
+		fetch_abort "Gentoo stage3 archive failed signature verification"
+	fi
+
+	step "Preparing bootstrap software"
+	if ! tar -xf "${stage3_cache}" -C "${bootstrap_dir}"; then
+		fetch_abort "Unable to extract the Gentoo stage3 bootstrap archive"
+	fi
+	setup_chroot "${bootstrap_dir}"
+	setup_ssl "${bootstrap_dir}"
+	share_cache "." "${bootstrap_dir}/tarballs"
+	if ! chroot "${bootstrap_dir}" sh -c "cd /target-root && tar xpf /tarballs/${stage3_name} --xattrs-include='*.*' --numeric-owner"; then
+		fetch_abort "Unable to extract the Gentoo stage3 into the new stratum"
+	fi
+
+	step "Configuring Portage"
+	setup_chroot "${target_dir}"
+	if ! [ -d "${target_dir}/etc/portage" ]; then
+		fetch_abort "Gentoo stage3 has no /etc/portage directory"
+	fi
+	printf 'GENTOO_MIRRORS="%s"\n' "${target_mirror}" >>"${target_dir}/etc/portage/make.conf"
+	mkdir -p "${target_dir}/etc/portage/repos.conf"
+	if ! [ -r "${target_dir}/usr/share/portage/config/repos.conf" ]; then
+		fetch_abort "Gentoo stage3 has no default repos.conf"
+	fi
+	cp "${target_dir}/usr/share/portage/config/repos.conf" "${target_dir}/etc/portage/repos.conf/gentoo.conf"
+	if ! LANG=C chroot "${target_dir}" /usr/bin/emerge-webrsync; then
+		fetch_abort "Unable to sync the Gentoo main repository"
+	fi
+
+	step "Adding the pinned Asahi overlay"
+	overlay_cache="${cache}/asahi-overlay-${GENTOO_OVERLAY_COMMIT}.tar.gz"
+	download_pinned "https://github.com/chadmed/asahi-overlay/archive/${GENTOO_OVERLAY_COMMIT}.tar.gz" "${overlay_cache}" "${GENTOO_OVERLAY_SHA256}"
+	mkdir -p "${target_dir}/var/db/repos/asahi"
+	if ! tar -xzf "${overlay_cache}" -C "${target_dir}/var/db/repos/asahi" --strip-components=1 --numeric-owner; then
+		fetch_abort "Unable to extract the Asahi overlay"
+	fi
+	if ! grep -qx 'asahi' "${target_dir}/var/db/repos/asahi/profiles/repo_name"; then
+		fetch_abort "Asahi overlay archive does not contain the asahi repository"
+	fi
+	printf '%s\n' "${GENTOO_OVERLAY_COMMIT}" >"${target_dir}/var/db/repos/asahi/.brl-asahi-commit"
+	cat >"${target_dir}/etc/portage/repos.conf/asahi.conf" <<EOF
+[asahi]
+location = /var/db/repos/asahi
+masters = gentoo
+sync-type = git
+sync-uri = https://github.com/chadmed/asahi-overlay.git
+auto-sync = no
+priority = 1000
+EOF
+
+	mkdir -p "${target_dir}/etc/portage/package.mask" "${target_dir}/etc/portage/package.use"
+	cat >"${target_dir}/etc/portage/package.mask/asahi-no-boot" <<'EOF'
+# Boot, kernel, firmware and hardware service packages stay in the host layer.
+sys-boot/*
+sys-kernel/asahi-sources
+sys-kernel/asahi-kernel
+sys-kernel/gentoo-kernel
+sys-kernel/gentoo-kernel-bin
+virtual/dist-kernel
+sys-firmware/asahi-firmware
+sys-firmware/avd-fw
+sys-apps/asahi-meta
+sys-apps/asahi-scripts
+sys-fs/asahi-fix27
+sys-apps/speakersafetyd
+EOF
+	printf '*/* VIDEO_CARDS: asahi\n' >"${target_dir}/etc/portage/package.use/asahi"
+	notice "Gentoo Asahi overlay pinned at ${GENTOO_OVERLAY_COMMIT}"
+}
+
+asahi_profile_verify() {
+	asahi_verify_chroot_commands \
+	'/usr/bin/emerge --version' \
+	'/usr/bin/portageq envvar ARCH' \
+	'test -e /etc/portage/make.profile' \
+	'test -f /var/db/repos/asahi/.brl-asahi-commit' \
+	'grep -qx asahi /var/db/repos/asahi/profiles/repo_name' \
+	'grep -Fxq "sys-boot/*" /etc/portage/package.mask/asahi-no-boot'
+}
