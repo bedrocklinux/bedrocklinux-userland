@@ -406,6 +406,19 @@ if "${need_shell_change}"; then
 	fi
 fi
 
+# only expose the fastfetch front-end on Apple Silicon
+fastfetch_link=/bedrock/bin/fastfetch
+fastfetch_target=/bedrock/libexec/asahi-fastfetch
+compatible=/sys/firmware/devicetree/base/compatible
+if [ "$(uname -m)" = aarch64 ] && [ -r "${compatible}" ] &&
+	tr '\000' '\n' <"${compatible}" | grep -Eq '^apple,t[0-9]+$'; then
+	if [ ! -e "${fastfetch_link}" ] && [ ! -h "${fastfetch_link}" ]; then
+		ln -s "${fastfetch_target}" "${fastfetch_link}" || abort "Cannot link Asahi fastfetch"
+	fi
+elif [ "$(readlink "${fastfetch_link}")" = "${fastfetch_target}" ]; then
+	rm "${fastfetch_link}" || abort "Cannot unlink Asahi fastfetch"
+fi
+
 # Setup pmm front-end.
 pmm_ui="$(cfg_value pmm user-interface)"
 if [ "${pmm_ui}" = "" ]; then

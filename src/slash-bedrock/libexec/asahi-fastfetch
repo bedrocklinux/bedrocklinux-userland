@@ -1,0 +1,32 @@
+#!/bedrock/libexec/busybox sh
+set -eu
+
+# fastfetch reads the local os-release only in restricted mode
+if [ -n "${BEDROCK_EXPLICIT_STRATUM:-}" ] || [ -n "${BEDROCK_RESTRICT:-}" ]; then
+	export BEDROCK_RESTRICT=1
+else
+	# leave user configs and explicit --config requests to fastfetch
+	export XDG_CONFIG_DIRS="${XDG_CONFIG_DIRS:-/etc/xdg}:/bedrock/share/asahi"
+fi
+
+# skip this front-end and keep the caller's search order
+paths="${PATH:-/usr/bin:/bin}:"
+while [ -n "$paths" ]; do
+	dir="${paths%%:*}"
+	paths="${paths#*:}"
+	file="${dir:-.}/fastfetch"
+	[ -f "$file" ] || continue
+	[ -x "$file" ] || continue
+	# shellcheck disable=SC3013
+	[ "$file" -ef /bedrock/libexec/asahi-fastfetch ] && continue
+	case "$file" in
+	/bedrock/cross/*)
+		[ -z "${BEDROCK_RESTRICT:-}" ] || continue
+		;;
+	esac
+	# shellcheck disable=SC2093
+	exec "$file" "$@"
+done
+
+echo "fastfetch: executable not found in PATH" >&2
+exit 127
