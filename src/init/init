@@ -373,6 +373,17 @@ if [ "${$}" -ne 1 ]; then
 fi
 
 ensure_essential_environment
+
+# switch_root may leave standard descriptors closed. if etcfs opens /etc
+# on one of them, libfuse replaces it with /dev/null when daemonizing
+if [ ! -e /proc/1/fd/0 ] || [ ! -e /proc/1/fd/1 ] || [ ! -e /proc/1/fd/2 ]; then
+	if ( : </dev/console >/dev/console ); then
+		exec </dev/console >/dev/console 2>&1
+	else
+		exec </dev/null >/dev/null 2>&1
+	fi
+fi
+
 setup_term
 clear
 print_logo "$(cat /bedrock/etc/bedrock-release)"
