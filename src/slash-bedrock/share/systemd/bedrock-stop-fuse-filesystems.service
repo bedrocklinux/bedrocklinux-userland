@@ -1,13 +1,16 @@
-# systemd appears to have difficulty stopping FUSE filesystems.
-# Lets stop our own to remove the responsibility from systemd.
-
 [Unit]
-Description=Shutdown Bedrock Linux FUSE filesystems.
+Description=Detach Bedrock mounts
+RefuseManualStop=yes
+DefaultDependencies=no
+After=local-fs.target
+Before=basic.target umount.target
+Conflicts=umount.target
 
 [Service]
 RemainAfterExit=yes
-ExecStart=-/bedrock/libexec/busybox true
-ExecStop=-/bedrock/libexec/busybox sh /bedrock/share/systemd/stop-fuse-filesystems.sh
+Type=oneshot
+ExecStart=/bedrock/libexec/busybox true
+ExecStop=/bedrock/libexec/busybox sh /bedrock/share/systemd/stop-fuse-filesystems.sh
 
 [Install]
 WantedBy=multi-user.target

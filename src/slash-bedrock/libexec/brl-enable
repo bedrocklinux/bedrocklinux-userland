@@ -56,6 +56,8 @@ enable_stratum() {
 
 	# Ensure the stratum's root directory is a mount point.
 	stinit busybox mount --bind "${root}" "${root}"
+	# a shared /bedrock would also mount each child beneath the self-bind
+	stinit busybox mount --make-private "${root}"
 
 	for mnt in $(cfg_values "global" "share"); do
 		stinit busybox mkdir -p "${br_root}${mnt}" "${root}${mnt}"
