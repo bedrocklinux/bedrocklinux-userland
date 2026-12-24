@@ -18,7 +18,7 @@ fi
 # shared mounts would propagate the detach to the running init stratum
 busybox=/bedrock/libexec/busybox
 status=0
-while read -r id parent device root path rest; do
+while read -r _ _ _ root path _; do
 	case "$path" in
 	/bedrock/strata/*/*) continue ;;
 	/bedrock/strata/*)
