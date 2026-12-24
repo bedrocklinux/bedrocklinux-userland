@@ -965,6 +965,7 @@ static int cfg_add_override(const char *const buf, size_t size)
 		}
 		inject[inject_len] = '\0';
 		close(fd);
+		fd = -1;
 	} else {
 		inject = NULL;
 	}
@@ -1243,7 +1244,7 @@ static int m_opendir(const char *path, struct fuse_file_info *fi)
 		close(fd);
 	} else {
 		rv = 0;
-		close(fd);
+		/* also closes fd */
 		closedir(d);
 	}
 
@@ -1284,9 +1285,9 @@ static int m_readdir(const char *path, void *buf, fuse_fill_dir_t filler, off_t
 				}
 			}
 		}
+		/* also closes fd */
 		closedir(d);
-	}
-	if (fd >= 0) {
+	} else if (fd >= 0) {
 		close(fd);
 	}
 
@@ -1345,9 +1346,9 @@ static int m_readdir(const char *path, void *buf, fuse_fill_dir_t filler, off_t
 				filler(buf, dir->d_name, NULL, 0, 0);
 			}
 		}
+		/* also closes fd */
 		closedir(d);
-	}
-	if (fd >= 0) {
+	} else if (fd >= 0) {
 		close(fd);
 	}
 
@@ -1565,6 +1566,7 @@ static int m_rename(const char *from, const char *to, unsigned int flags)
 			goto clean_up_and_return;
 		}
 		close(to_fd);
+		to_fd = -1;
 		/*
 		 * rename() the temporary file to the target.
 		 */
