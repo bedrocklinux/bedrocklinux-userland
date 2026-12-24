@@ -13,13 +13,42 @@ grep -qx alpine /tmp/profiles
 if grep -Eq "asahi|bananas|nixos-m1" /tmp/profiles; then exit 1; fi
 if fetch asahi-alarm >/tmp/error 2>&1; then exit 1; fi
 test ! -e /bedrock/strata/asahi-alarm
-diagnostics="$(fetch --list-asahi)"
-grep -q "^exherbo-asahi Exherbo " <<<"$diagnostics"
-grep -q "^nixos-m1 NixOS " <<<"$diagnostics"
+if fetch -A asahi-alarm >/tmp/error 2>&1; then exit 1; fi
+if fetch --list-asahi >/tmp/error 2>&1; then exit 1; fi
+if /bedrock/bin/brl asahi --help >/tmp/error 2>&1; then exit 1; fi
+
+# shellcheck source=src/slash-bedrock/share/bash/completion/brl
+. /bedrock/share/bash/completion/brl
+suggestions() (
+	set +eu
+	COMP_WORDS=(brl "$@" "")
+	COMP_CWORD=$(($# + 1))
+	_brl brl "${COMP_WORDS[COMP_CWORD]}" "${COMP_WORDS[COMP_CWORD-1]}"
+	printf '%s\n' "${COMPREPLY[@]}"
+)
+commands() {
+	/bedrock/bin/brl --help
+	fetch --help
+	suggestions
+	suggestions fetch
+	suggestions asahi
+}
+commands >/tmp/commands
+if grep -Ei 'asahi|check-elf|doctor' /tmp/commands; then exit 1; fi
 
 # give only this mount namespace a supported device tree
 printf 'apple,t8112\0' >/tmp/compatible
 mount --bind /tmp/compatible /sys/firmware/devicetree/base/compatible
+diagnostics="$(fetch --list-asahi)"
+grep -q "^exherbo-asahi Exherbo " <<<"$diagnostics"
+grep -q "^nixos-m1 NixOS " <<<"$diagnostics"
+
+/bedrock/bin/brl --help | grep 'asahi'
+fetch --help | grep -- '--list-asahi'
+suggestions | grep -x asahi
+suggestions fetch | grep -x -- --list-asahi
+suggestions asahi | grep -x doctor
+/bedrock/bin/brl asahi check-elf /usr/bin/bash
 /bedrock/bin/brl asahi info | grep 'page size: 16384 bytes'
 if fetch nixos-m1 >/tmp/error 2>&1; then exit 1; fi
 grep -F NixOS /tmp/error

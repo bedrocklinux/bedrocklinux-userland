@@ -25,8 +25,12 @@ try looking up the information yourself and providing it via flags.
 Operations:
   ${color_sub}<none>                  ${color_term}fetch ${color_sub}[distros]
   ${color_cmd}-L${color_norm},${color_cmd} --list              ${color_norm}list distros ${color_cmd}brl fetch${color_norm} knows how to fetch
-  ${color_cmd}--list-asahi          ${color_norm}list Asahi profiles and why any are unavailable
-  ${color_cmd}-R${color_norm},${color_cmd} --releases          ${color_norm}list releases ${color_sub}[distros]${color_norm} provide
+"
+	if /bedrock/libexec/is-apple-silicon; then
+		printf "  ${color_cmd}--list-asahi          ${color_norm}list Asahi profiles and why any are unavailable
+"
+	fi
+	printf "  ${color_cmd}-R${color_norm},${color_cmd} --releases          ${color_norm}list releases ${color_sub}[distros]${color_norm} provide
   ${color_cmd}-h${color_norm},${color_cmd} --help${color_norm}              print this message
 
 Flags:
@@ -963,6 +967,7 @@ while [ -n "${1:-}" ]; do
 		shift
 		;;
 	--list-asahi)
+		/bedrock/libexec/is-apple-silicon || abort "Unrecognized argument: ${1}"
 		flag_list_asahi=true
 		shift
 		;;
@@ -1069,6 +1074,9 @@ for distro in ${distros}; do
 	unset -f asahi_profile asahi_unavailable_reason asahi_profile_check asahi_profile_verify void_bootstrap_check fedora_verify_primary
 	inherited_steps=0
 	. "${backend}"
+	if command -v asahi_profile >/dev/null 2>&1 && ! /bedrock/libexec/is-apple-silicon; then
+		abort "Could not find supporting code for \`${distro}\`."
+	fi
 	unset target_dir
 	unset bootstrap_dir
 	unset cache
