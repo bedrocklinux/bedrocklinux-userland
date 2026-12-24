@@ -377,9 +377,13 @@ setup_term
 clear
 print_logo "$(cat /bedrock/etc/bedrock-release)"
 
+# on first boot the firmware mount moves with the original root
+firmware_root=""
 if [ -e "/bedrock/complete-hijack-install" ]; then
 	complete_hijack
+	firmware_root="/bedrock/strata/${hijacked}"
 fi
+vendor_fw="$(asahi_vendor_firmware "${firmware_root}" </proc/1/mounts)" || fatal_error "Cannot locate Asahi firmware mount"
 
 complete_upgrade
 
@@ -428,6 +432,12 @@ pivot
 
 step "Preparing to enable"
 preenable
+
+if [ -n "${vendor_fw}" ]; then
+	mkdir -p /lib/firmware/vendor || fatal_error "Cannot create /lib/firmware/vendor"
+	mount --bind "/bedrock/strata/bedrock${vendor_fw}" /lib/firmware/vendor ||
+		fatal_error "Cannot mount Asahi firmware from ${vendor_fw}"
+fi
 
 step "Enabling ${color_term}strata${color_norm}"
 
