@@ -1137,6 +1137,17 @@ less_lethal_rm_rf() {
 	! [ -e "${dir}" ]
 }
 
+# the Asahi initramfs mounts vendorfw under /usr/lib when /lib is a symlink
+asahi_vendor_firmware() {
+	awk -v root="${1}" '
+		$1 == "vendorfw" && $3 == "tmpfs" &&
+		($2 == root "/lib/firmware/vendor" || $2 == root "/usr/lib/firmware/vendor") {
+			print $2
+			exit
+		}
+	'
+}
+
 # Prints colon-separated information about stratum's given mount point:
 #
 # - The mount point's filetype, or "missing" if there is no mount point.

@@ -1,0 +1,102 @@
+#!/bedrock/libexec/busybox sh
+#
+# Void Linux Asahi bootstrap support
+#
+# Official Void aarch64 glibc repository, with the Asahi packages already in
+# the same repository.  The stratum keeps only base-minimal; kernel, dracut,
+# m1n1, bootloader, firmware and audio service packages belong to the host.
+#
+# Verified on 2026-12-21:
+# - https://repo-default.voidlinux.org/current/aarch64
+# - linux-asahi 7.3.8+1_1, asahi-base 20261118_1, asahi-audio 5.0_2
+# - repository key plist sha256
+#   efa17d0981ee917f885864e88be6377c434c775d819e4e722daf29ff197b9ee7
+# - xbps-static-0.60.5_1 package sha256
+#   a327cd5ec74d1541e17d2042064edc85a27d087e86ff35751e966c437c8dff02
+
+# shellcheck source=src/slash-bedrock/share/brl-fetch/distros/void
+. /bedrock/share/brl-fetch/distros/void
+
+VOID_ASAHI_MIRROR='https://repo-default.voidlinux.org'
+VOID_ASAHI_REPO='https://repo-default.voidlinux.org/current/aarch64'
+VOID_ASAHI_KEY_PLIST='60:ae:0c:d6:f0:95:17:80:bc:93:46:7a:89:af:a3:2d.plist'
+VOID_ASAHI_KEY_SHA256='efa17d0981ee917f885864e88be6377c434c775d819e4e722daf29ff197b9ee7'
+VOID_ASAHI_XBPS_STATIC_SHA256='a327cd5ec74d1541e17d2042064edc85a27d087e86ff35751e966c437c8dff02'
+
+inherited_steps=5
+
+asahi_profile() {
+	true
+}
+
+check_supported() {
+	asahi_platform_info
+}
+
+list_architectures() {
+	echo "aarch64"
+}
+
+list_mirrors() {
+	echo "${VOID_ASAHI_MIRROR}"
+}
+
+brl_arch_to_distro() {
+	case "${1}" in
+	aarch64) echo "aarch64" ;;
+	*) abort "brl does not know how to translate arch \"${1}\" to Void Asahi format" ;;
+	esac
+}
+
+asahi_unavailable_reason() {
+	if ! asahi_platform_info; then
+		echo "${ASAHI_PLATFORM_ERROR}"
+		return 1
+	fi
+	return 0
+}
+
+asahi_profile_check() {
+	asahi_fetch_require_platform
+	if [ "${target_release}" != "rolling" ]; then
+		fetch_abort "Void Asahi only provides the rolling release, not ${target_release}"
+	fi
+	if [ "${target_arch}" != "aarch64" ] || [ "${distro_arch}" != "aarch64" ]; then
+		fetch_abort "Void Asahi only supports aarch64 glibc"
+	fi
+	case "${flag_mirror:-}" in
+	'' | "${VOID_ASAHI_MIRROR}" | "${VOID_ASAHI_MIRROR}/") ;;
+	*) fetch_abort "Void Asahi uses only ${VOID_ASAHI_MIRROR}" ;;
+	esac
+}
+
+void_bootstrap_check() {
+	if [ "$(sha256sum "${cache}/xbps.tar.zstd" | awk '{print$1}')" != "${VOID_ASAHI_XBPS_STATIC_SHA256}" ]; then
+		fetch_abort "xbps-static package does not match the pinned sha256"
+	fi
+}
+
+fetch() {
+	void_fetch
+
+	step "Verifying the Void Asahi repository key"
+	key_file="${target_dir}/var/db/xbps/keys/${VOID_ASAHI_KEY_PLIST}"
+	if [ ! -r "${key_file}" ] ||
+		[ "$(sha256sum "${key_file}" | awk '{print$1}')" != "${VOID_ASAHI_KEY_SHA256}" ]; then
+		fetch_abort "Void repository signing key is missing or does not match the pinned sha256"
+	fi
+	mkdir -p "${target_dir}/etc/xbps.d"
+	printf 'repository=%s\n' "${VOID_ASAHI_REPO}" >"${target_dir}/etc/xbps.d/00-brl-fetch.conf"
+	rmdir "${target_dir}/var/db/xbps/https___alpha_de_repo_voidlinux_org_current" 2>/dev/null || true
+	notice "Void Asahi repository is configured at ${VOID_ASAHI_REPO}"
+}
+
+asahi_profile_verify() {
+	asahi_verify_chroot_commands \
+	'/usr/bin/xbps-install --version' \
+	'/usr/bin/xbps-query --version' \
+	'/usr/bin/xbps-query -S xbps' \
+	'grep -Fxq "repository=https://repo-default.voidlinux.org/current/aarch64" /etc/xbps.d/00-brl-fetch.conf' \
+	'grep -qx "architecture=aarch64" /usr/share/xbps.d/xbps-arch.conf' \
+	'test -f /var/db/xbps/keys/60:ae:0c:d6:f0:95:17:80:bc:93:46:7a:89:af:a3:2d.plist'
+}

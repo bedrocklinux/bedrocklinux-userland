@@ -373,13 +373,28 @@ if [ "${$}" -ne 1 ]; then
 fi
 
 ensure_essential_environment
+
+# switch_root may leave standard descriptors closed. if etcfs opens /etc
+# on one of them, libfuse replaces it with /dev/null when daemonizing
+if [ ! -e /proc/1/fd/0 ] || [ ! -e /proc/1/fd/1 ] || [ ! -e /proc/1/fd/2 ]; then
+	if ( : </dev/console >/dev/console ); then
+		exec </dev/console >/dev/console 2>&1
+	else
+		exec </dev/null >/dev/null 2>&1
+	fi
+fi
+
 setup_term
 clear
 print_logo "$(cat /bedrock/etc/bedrock-release)"
 
+# on first boot the firmware mount moves with the original root
+firmware_root=""
 if [ -e "/bedrock/complete-hijack-install" ]; then
 	complete_hijack
+	firmware_root="/bedrock/strata/${hijacked}"
 fi
+vendor_fw="$(asahi_vendor_firmware "${firmware_root}" </proc/1/mounts)" || fatal_error "Cannot locate Asahi firmware mount"
 
 complete_upgrade
 
@@ -428,6 +443,12 @@ pivot
 
 step "Preparing to enable"
 preenable
+
+if [ -n "${vendor_fw}" ]; then
+	mkdir -p /lib/firmware/vendor || fatal_error "Cannot create /lib/firmware/vendor"
+	mount --bind "/bedrock/strata/bedrock${vendor_fw}" /lib/firmware/vendor ||
+		fatal_error "Cannot mount Asahi firmware from ${vendor_fw}"
+fi
 
 step "Enabling ${color_term}strata${color_norm}"
 

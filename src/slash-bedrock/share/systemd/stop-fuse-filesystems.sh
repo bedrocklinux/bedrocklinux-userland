@@ -15,11 +15,22 @@ if command -v systemctl >/dev/null 2>&1 && [ "$(systemctl --version | awk '{prin
 	umount -l /etc /bedrock/strata/*/etc /bedrock/cross /bedrock/strata/*/bedrock/cross
 fi
 
-# Some systemd version circa systemd 254 in 2023 was found to have difficulty
-# unmounting some mount points within the bedrock stratum for some users.
-# Specifics were difficult to nail down.  Unmount everything in the bedrock
-# stratum en mass as a work-around.
-for m in $(awk '{print$2}' /proc/mounts | grep '^/bedrock/strata/bedrock/'); do
-	mount --make-private "${m}"
-	umount -l "${m}"
-done
+# shared mounts would propagate the detach to the running init stratum
+busybox=/bedrock/libexec/busybox
+status=0
+while read -r _ _ _ root path _; do
+	case "$path" in
+	/bedrock/strata/*/*) continue ;;
+	/bedrock/strata/*)
+		[ -f "/bedrock/run/enabled_strata/${path##*/}" ] || continue
+		;;
+	/lib/modules|/usr/lib/modules)
+		[ "$root" = /lib/modules ] || continue
+		;;
+	*) continue ;;
+	esac
+
+	"$busybox" mount --make-rprivate "$path" &&
+		"$busybox" umount -l "$path" || status=1
+done </proc/self/mountinfo
+exit "$status"

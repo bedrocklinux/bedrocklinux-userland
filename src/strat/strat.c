@@ -585,6 +585,12 @@ int main(int argc, char *argv[])
 		return 1;
 	}
 
+	/* crossfs uses --arg0 for automatic dispatch, including login shells */
+	if (param_arg0 == NULL && setenv("BEDROCK_EXPLICIT_STRATUM", param_stratum, 1) < 0) {
+		perror("strat: unable to set explicit stratum");
+		return 1;
+	}
+
 	if (switch_stratum(param_stratum) < 0) {
 		return 1;
 	}

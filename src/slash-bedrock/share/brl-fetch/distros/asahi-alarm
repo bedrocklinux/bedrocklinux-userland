@@ -1,0 +1,119 @@
+#!/bedrock/libexec/busybox sh
+#
+# Asahi ALARM bootstrap support
+#
+# Arch Linux ARM base plus the asahi-alarm package repository.  The
+# repository is hosted as GitHub release assets and is signed by the pinned
+# Asahi ALARM keyring key.
+#
+# Verified on 2026-12-21:
+# - https://asahi-alarm.org/
+# - https://github.com/asahi-alarm/asahi-alarm
+# - repository base https://github.com/asahi-alarm/asahi-alarm/releases/download/aarch64
+# - keyring key 12CE6799A94A3F1B5DDFFE88F576553597FB8FEB
+# - key file sha256 bd5a05085bc9ec99bc17156e60f5c7f1cd29f2b550bb80f652e0ba4a4820d5b2
+# - signed asahi-alarm.db accepted with that key
+#
+# The base Arch Linux ARM archive keeps its own trust path.  The Asahi
+# repository requires a valid signature and only the keyring package is
+# installed; kernel, bootloader and hardware service packages stay optional.
+
+# shellcheck source=src/slash-bedrock/share/brl-fetch/distros/arch-arm
+. /bedrock/share/brl-fetch/distros/arch-arm
+
+ASAHI_ALARM_REPO='https://github.com/asahi-alarm/asahi-alarm/releases/download/aarch64'
+ASAHI_ALARM_KEY='/bedrock/share/brl-fetch/keys/asahi-alarm.gpg'
+ASAHI_ALARM_KEY_SHA256='bd5a05085bc9ec99bc17156e60f5c7f1cd29f2b550bb80f652e0ba4a4820d5b2'
+ASAHI_ALARM_KEY_FINGERPRINT='12CE6799A94A3F1B5DDFFE88F576553597FB8FEB'
+
+inherited_steps=8
+
+asahi_profile() {
+	true
+}
+
+check_supported() {
+	asahi_platform_info
+}
+
+default_release() {
+	echo "rolling"
+}
+
+list_releases() {
+	echo "rolling"
+}
+
+list_architectures() {
+	echo "aarch64"
+}
+
+brl_arch_to_distro() {
+	case "${1}" in
+	aarch64) echo "aarch64" ;;
+	*) abort "brl does not know how to translate arch \"${1}\" to Asahi ALARM format" ;;
+	esac
+}
+
+asahi_unavailable_reason() {
+	if ! asahi_platform_info; then
+		echo "${ASAHI_PLATFORM_ERROR}"
+		return 1
+	fi
+	return 0
+}
+
+asahi_profile_check() {
+	asahi_fetch_require_platform
+	if [ "${target_release}" != "rolling" ]; then
+		fetch_abort "Asahi ALARM only provides the rolling release, not ${target_release}"
+	fi
+	if [ "${target_arch}" != "aarch64" ] || [ "${distro_arch}" != "aarch64" ]; then
+		fetch_abort "Asahi ALARM only supports aarch64"
+	fi
+}
+
+fetch() {
+	arch_arm_fetch
+
+	step "Adding Asahi ALARM repository"
+	if ! [ -r "${ASAHI_ALARM_KEY}" ]; then
+		fetch_abort "Asahi ALARM key file is missing at ${ASAHI_ALARM_KEY}"
+	fi
+	if [ "$(sha256sum "${ASAHI_ALARM_KEY}" | awk '{print$1}')" != "${ASAHI_ALARM_KEY_SHA256}" ]; then
+		fetch_abort "Asahi ALARM key file does not match the pinned sha256"
+	fi
+	cp "${ASAHI_ALARM_KEY}" "${target_dir}/etc/pacman.d/asahi-alarm.asc"
+	chmod 0644 "${target_dir}/etc/pacman.d/asahi-alarm.asc"
+	printf 'Server = %s\n' "${ASAHI_ALARM_REPO}" >"${target_dir}/etc/pacman.d/mirrorlist.asahi-alarm"
+	if ! grep -q '^\[asahi-alarm\]$' "${target_dir}/etc/pacman.conf"; then
+		printf '\n[asahi-alarm]\nSigLevel = Required\nInclude = /etc/pacman.d/mirrorlist.asahi-alarm\n' >>"${target_dir}/etc/pacman.conf"
+	fi
+
+	if ! LANG=C chroot "${target_dir}" /usr/bin/pacman-key --add /etc/pacman.d/asahi-alarm.asc; then
+		fetch_abort "Unable to add the Asahi ALARM signing key"
+	fi
+	if ! LANG=C chroot "${target_dir}" /usr/bin/pacman-key --lsign-key "${ASAHI_ALARM_KEY_FINGERPRINT}"; then
+		fetch_abort "Unable to trust the Asahi ALARM signing key"
+	fi
+	rm -f "${target_dir}/etc/pacman.d/asahi-alarm.asc"
+	if ! LANG=C chroot "${target_dir}" /usr/bin/pacman -Sy --noconfirm; then
+		fetch_abort "Unable to update package lists from the Asahi ALARM repository"
+	fi
+	if ! LANG=C chroot "${target_dir}" /usr/bin/pacman -Si asahi-meta >/dev/null 2>&1; then
+		fetch_abort "Asahi ALARM repository does not provide the asahi-meta package"
+	fi
+
+	step "Installing the Asahi ALARM keyring package"
+	if ! LANG=C chroot "${target_dir}" /usr/bin/pacman -S --noconfirm asahi-alarm-keyring; then
+		fetch_abort "Unable to install asahi-alarm-keyring"
+	fi
+	notice "Asahi ALARM repository is configured and verified"
+}
+
+asahi_profile_verify() {
+	asahi_verify_chroot_commands \
+	'/usr/bin/pacman --version' \
+	'/usr/bin/pacman -Qi asahi-alarm-keyring' \
+	'/usr/bin/pacman -Si asahi-meta'
+}

@@ -25,7 +25,12 @@ Common commands:
   ${color_cmd}which     ${color_norm}Query which ${color_term}stratum${color_norm} provides object
 
 ${color_term}Strata${color_norm} management commands:
-  ${color_cmd}fetch     ${color_term}Fetch${color_norm} new ${color_term}strata${color_norm}
+"
+	if /bedrock/libexec/is-apple-silicon; then
+		printf "  ${color_cmd}asahi     ${color_norm}Check Asahi platform state and ELF segments
+"
+	fi
+	printf "  ${color_cmd}fetch     ${color_term}Fetch${color_norm} new ${color_term}strata${color_norm}
   ${color_cmd}import    ${color_term}Import${color_norm} new ${color_term}strata${color_norm}
   ${color_cmd}remove    ${color_norm}Remove ${color_term}strata${color_norm} (or ${color_term}aliases${color_norm})
   ${color_cmd}rename    ${color_norm}Rename a ${color_term}stratum${color_norm}
@@ -61,7 +66,10 @@ case "${1:-}" in
 	print_help
 	exit_success
 	;;
-"strat" | "list" | "which" | "fetch" | "import" | "remove" | "rename" | "copy" | "status" | "enable" | "disable" | "repair" | "hide" | "show" | "alias" | "deref" | "apply" | "update" | "version" | "report" | "tutorial")
+"strat" | "list" | "which" | "fetch" | "import" | "remove" | "rename" | "copy" | "status" | "enable" | "disable" | "repair" | "hide" | "show" | "alias" | "deref" | "apply" | "update" | "version" | "report" | "tutorial" | "asahi")
+	if [ "${1}" = asahi ] && ! /bedrock/libexec/is-apple-silicon; then
+		abort "Unrecognized brl subcommand.  See \`${0} --help\`"
+	fi
 	backend="/bedrock/libexec/brl-${1}"
 	shift
 	exec "${backend}" "${@}"

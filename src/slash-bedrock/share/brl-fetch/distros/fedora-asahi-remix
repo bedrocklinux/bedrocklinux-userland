@@ -1,0 +1,313 @@
+#!/bedrock/libexec/busybox sh
+#
+# Fedora Asahi Remix bootstrap support
+#
+# Fedora 45 aarch64 plus the Asahi COPR repositories.  The COPR kernel and
+# U-Boot repositories stay disabled by default and boot packages are excluded,
+# because the host stratum owns the kernel, ESP, m1n1 and firmware.  The COPR
+# metadata is not signed; package signatures are enforced, and the primary
+# metadata is compared with repomd before parsing.
+#
+# Verified on 2026-12-21:
+# - Fedora Asahi Remix 45, Fedora 45 aarch64
+# - COPR @asahi/kernel, @asahi/fedora-remix-scripts,
+#   @asahi/fedora-remix-branding, @asahi/u-boot (fedora-45-aarch64)
+# - Fedora 45 primary key sha256 846912c73a910dab32da8ef0c0d68cb89d11ff514f598d2d1dd96d04d58b2425
+# - COPR keys stored in /bedrock/share/brl-fetch/keys/fedora-asahi-*.asc
+
+# shellcheck source=src/slash-bedrock/share/brl-fetch/distros/fedora
+. /bedrock/share/brl-fetch/distros/fedora
+
+FEDORA_ASAHI_RELEASE='45'
+FEDORA_ASAHI_KEY_DIR='/usr/share/pki/rpm-gpg'
+FEDORA_ASAHI_KEY_SHA256='846912c73a910dab32da8ef0c0d68cb89d11ff514f598d2d1dd96d04d58b2425'
+FEDORA_ASAHI_BASE='https://dl.fedoraproject.org/pub/fedora/linux'
+FEDORA_ASAHI_COPR_URL='https://download.copr.fedorainfracloud.org/results/@asahi'
+FEDORA_ASAHI_KERNEL_KEY_SHA256='93372b0c24fdb10b6d6204ebedf8861b0dceffa7998b4d6c70f55bd69fe86668'
+FEDORA_ASAHI_SCRIPTS_KEY_SHA256='ace5fe05fa1b3ab6ce6f0f823523a7610a0498def9794cd23e72df309bcdacfa'
+FEDORA_ASAHI_BRANDING_KEY_SHA256='d25148eeb8a773224a2e52e262891139318defafcfea4b97507591d6f0263c48'
+FEDORA_ASAHI_UBOOT_KEY_SHA256='e58a7a52fd52f741afe9aa917d9bfbd0cefaf4b1925a05351e07a0e2b4a3247b'
+
+inherited_steps=9
+
+asahi_profile() {
+	true
+}
+
+check_supported() {
+	asahi_platform_info
+}
+
+default_release() {
+	echo "${FEDORA_ASAHI_RELEASE}"
+}
+
+list_releases() {
+	echo "${FEDORA_ASAHI_RELEASE}"
+}
+
+list_architectures() {
+	echo "aarch64"
+}
+
+list_mirrors() {
+	echo "${FEDORA_ASAHI_BASE}"
+}
+
+brl_arch_to_distro() {
+	case "${1}" in
+	aarch64) echo "aarch64" ;;
+	*) abort "brl does not know how to translate arch \"${1}\" to Fedora Asahi format" ;;
+	esac
+}
+
+asahi_unavailable_reason() {
+	if ! asahi_platform_info; then
+		echo "${ASAHI_PLATFORM_ERROR}"
+		return 1
+	fi
+	return 0
+}
+
+asahi_profile_check() {
+	asahi_fetch_require_platform
+	if [ "${target_release}" != "${FEDORA_ASAHI_RELEASE}" ]; then
+		fetch_abort "Fedora Asahi Remix profile only supports release ${FEDORA_ASAHI_RELEASE}, not ${target_release}"
+	fi
+	if [ "${target_arch}" != "aarch64" ] || [ "${distro_arch}" != "aarch64" ]; then
+		fetch_abort "Fedora Asahi Remix only supports aarch64"
+	fi
+	case "${flag_mirror:-}" in
+	'' | "${FEDORA_ASAHI_BASE}" | "${FEDORA_ASAHI_BASE}/") ;;
+	*) fetch_abort "Fedora Asahi Remix uses only ${FEDORA_ASAHI_BASE}" ;;
+	esac
+}
+
+# Print one field of the primary repomd data block.
+asahi_repomd_primary_field() {
+	field="${1}"
+	file="${2}"
+	awk -v field="${field}" '
+		/<data type="primary">/ { in_primary = 1; next }
+		in_primary && /<\/data>/ { exit }
+		in_primary && field == "checksum" && /<checksum/ {
+			line = $0
+			sub(/^.*<checksum[^>]*>/, "", line)
+			sub(/<.*$/, "", line)
+			print line
+			exit
+		}
+		in_primary && field == "location" && /<location/ {
+			line = $0
+			sub(/^.*href="/, "", line)
+			sub(/".*$/, "", line)
+			print line
+			exit
+		}
+		in_primary && field == "size" && /<size>/ {
+			line = $0
+			sub(/^.*<size>/, "", line)
+			sub(/<.*$/, "", line)
+			print line
+			exit
+		}
+	' "${file}"
+}
+
+asahi_verify_repomd_primary() {
+	repo_url="${1%/}"
+	primary_file="${2}"
+	repomd_file="${3}"
+	if ! download -q "${repo_url}/repodata/repomd.xml" "${repomd_file}"; then
+		fetch_abort "Unable to download ${repo_url}/repodata/repomd.xml"
+	fi
+	checksum="$(asahi_repomd_primary_field checksum "${repomd_file}")"
+	location="$(asahi_repomd_primary_field location "${repomd_file}")"
+	size="$(asahi_repomd_primary_field size "${repomd_file}")"
+	if [ -z "${checksum}" ] || [ -z "${location}" ] || [ -z "${size}" ]; then
+		fetch_abort "Invalid primary metadata in ${repo_url}/repodata/repomd.xml"
+	fi
+	if [ "$(sha256sum "${primary_file}" | awk '{print$1}')" != "${checksum}" ]; then
+		fetch_abort "Primary metadata does not match the sha256 in repomd.xml"
+	fi
+	if [ "$(stat -c '%s' "${primary_file}")" != "${size}" ]; then
+		fetch_abort "Primary metadata size does not match repomd.xml"
+	fi
+}
+
+# Base Fedora primary metadata is checked before it is decompressed.
+fedora_verify_primary() {
+	suffix="releases/${target_release}/Everything/${distro_arch}/os"
+	asahi_verify_repomd_primary "${target_mirror%/}/${suffix}" "${1}" "${bootstrap_dir}/fedora-base-repomd.xml"
+}
+
+asahi_fedora_repo_check() {
+	name="${1}"
+	repo_url="${2}"
+	packages="${3}"
+	repomd="${bootstrap_dir}/fedora-asahi-${name}-repomd.xml"
+	if ! download -q "${repo_url}repodata/repomd.xml" "${repomd}"; then
+		fetch_abort "Unable to download ${repo_url}repodata/repomd.xml"
+	fi
+	checksum="$(asahi_repomd_primary_field checksum "${repomd}")"
+	location="$(asahi_repomd_primary_field location "${repomd}")"
+	size="$(asahi_repomd_primary_field size "${repomd}")"
+	if [ -z "${checksum}" ] || [ -z "${location}" ] || [ -z "${size}" ]; then
+		fetch_abort "Invalid primary metadata in ${repo_url}repodata/repomd.xml"
+	fi
+	primary="${bootstrap_dir}/fedora-asahi-${name}-${location##*/}"
+	if ! download -q "${repo_url}${location}" "${primary}"; then
+		fetch_abort "Unable to download ${repo_url}${location}"
+	fi
+	if [ "$(sha256sum "${primary}" | awk '{print$1}')" != "${checksum}" ]; then
+		fetch_abort "Primary metadata for ${name} does not match repomd.xml"
+	fi
+	if [ "$(stat -c '%s' "${primary}")" != "${size}" ]; then
+		fetch_abort "Primary metadata size for ${name} does not match repomd.xml"
+	fi
+	xml="${bootstrap_dir}/fedora-asahi-${name}-primary.xml"
+	case "${location}" in
+	*.zst) /bedrock/libexec/zstd -d <"${primary}" >"${xml}" || fetch_abort "Unable to decompress ${name} primary metadata" ;;
+	*.gz) gunzip -c "${primary}" >"${xml}" || fetch_abort "Unable to decompress ${name} primary metadata" ;;
+	*) fetch_abort "Unknown compression for ${name} primary metadata" ;;
+	esac
+	for package in ${packages}; do
+		if ! grep -q "<name>${package}</name>" "${xml}"; then
+			fetch_abort "Fedora Asahi ${name} repository does not provide ${package}"
+		fi
+	done
+}
+
+asahi_dnf_exclude() {
+	file="${target_dir}/etc/dnf/dnf.conf"
+	patterns='kernel,kernel-core,kernel-devel,kernel-devel-matched,kernel-modules,kernel-modules-core,kernel-modules-extra,kernel-modules-internal,kernel-debug*,kernel-16k*,kernel-64k*,grub2-*,shim-*,uboot-*,m1n1,update-m1n1,dracut*,asahi-fwupdate,asahi-scripts,linux-firmware*,asahi-platform-metapackage*,asahi-repos,fedora-asahi-remix-scripts,initial-setup'
+	if ! [ -r "${file}" ]; then
+		fetch_abort "Fedora target has no /etc/dnf/dnf.conf"
+	fi
+	existing="$(awk '
+		/^\[/ { in_main = ($0 == "[main]"); next }
+		in_main && /^exclude[ \t]*=/ {
+			sub(/^exclude[ \t]*=[ \t]*/, "")
+			sub(/\r$/, "")
+			print
+			exit
+		}
+	' "${file}")"
+	if [ -n "${existing}" ]; then
+		combined="${existing},${patterns}"
+	else
+		combined="${patterns}"
+	fi
+	awk -v list="${combined}" '
+		/^\[/ {
+			in_main = ($0 == "[main]")
+			print
+			if (in_main) {
+				print "exclude=" list
+				added = 1
+			}
+			next
+		}
+		in_main && /^exclude[ \t]*=/ { next }
+		{ print }
+		END { exit !added }
+	' "${file}" >"${file}-new" || fetch_abort "Unable to add boot package exclusions to /etc/dnf/dnf.conf"
+	mv "${file}-new" "${file}"
+}
+
+fetch() {
+	fedora_fetch
+
+	step "Adding Fedora Asahi Remix repositories"
+	fedora_key="${target_dir}${FEDORA_ASAHI_KEY_DIR}/RPM-GPG-KEY-fedora-${FEDORA_ASAHI_RELEASE}-primary"
+	if [ ! -r "${fedora_key}" ] ||
+		[ "$(sha256sum "${fedora_key}" | awk '{print$1}')" != "${FEDORA_ASAHI_KEY_SHA256}" ]; then
+		fetch_abort "Fedora ${FEDORA_ASAHI_RELEASE} primary key is missing or does not match the pinned sha256"
+	fi
+	mkdir -p "${target_dir}${FEDORA_ASAHI_KEY_DIR}"
+	for spec in \
+		"kernel:${FEDORA_ASAHI_KERNEL_KEY_SHA256}:RPM-GPG-KEY-group_asahi-kernel" \
+		"scripts:${FEDORA_ASAHI_SCRIPTS_KEY_SHA256}:RPM-GPG-KEY-group_asahi-fedora-remix-scripts" \
+		"branding:${FEDORA_ASAHI_BRANDING_KEY_SHA256}:RPM-GPG-KEY-group_asahi-fedora-remix-branding" \
+		"uboot:${FEDORA_ASAHI_UBOOT_KEY_SHA256}:RPM-GPG-KEY-group_asahi-u-boot"; do
+		key_name="${spec%%:*}"
+		rest="${spec#*:}"
+		key_sum="${rest%%:*}"
+		key_dest="${rest#*:}"
+		key_src="/bedrock/share/brl-fetch/keys/fedora-asahi-${key_name}.asc"
+		if [ ! -r "${key_src}" ] ||
+			[ "$(sha256sum "${key_src}" | awk '{print$1}')" != "${key_sum}" ]; then
+			fetch_abort "Fedora Asahi ${key_name} signing key is missing or does not match the pinned sha256"
+		fi
+		cp "${key_src}" "${target_dir}${FEDORA_ASAHI_KEY_DIR}/${key_dest}"
+		chmod 0644 "${target_dir}${FEDORA_ASAHI_KEY_DIR}/${key_dest}"
+	done
+
+	mkdir -p "${target_dir}/etc/yum.repos.d"
+	cat >"${target_dir}/etc/yum.repos.d/fedora-asahi-remix.repo" <<EOF
+[fedora-asahi-remix-kernel]
+name=Fedora Asahi Remix kernel (COPR @asahi)
+baseurl=${FEDORA_ASAHI_COPR_URL}/kernel/fedora-${FEDORA_ASAHI_RELEASE}-aarch64/
+type=rpm-md
+enabled=0
+gpgcheck=1
+repo_gpgcheck=0
+gpgkey=file://${FEDORA_ASAHI_KEY_DIR}/RPM-GPG-KEY-group_asahi-kernel
+skip_if_unavailable=False
+
+[fedora-asahi-remix-u-boot]
+name=Fedora Asahi Remix U-Boot (COPR @asahi)
+baseurl=${FEDORA_ASAHI_COPR_URL}/u-boot/fedora-${FEDORA_ASAHI_RELEASE}-aarch64/
+type=rpm-md
+enabled=0
+gpgcheck=1
+repo_gpgcheck=0
+gpgkey=file://${FEDORA_ASAHI_KEY_DIR}/RPM-GPG-KEY-group_asahi-u-boot
+skip_if_unavailable=False
+
+[fedora-asahi-remix-scripts]
+name=Fedora Asahi Remix scripts (COPR @asahi)
+baseurl=${FEDORA_ASAHI_COPR_URL}/fedora-remix-scripts/fedora-${FEDORA_ASAHI_RELEASE}-aarch64/
+type=rpm-md
+enabled=1
+gpgcheck=1
+repo_gpgcheck=0
+gpgkey=file://${FEDORA_ASAHI_KEY_DIR}/RPM-GPG-KEY-group_asahi-fedora-remix-scripts
+skip_if_unavailable=False
+
+[fedora-asahi-remix-branding]
+name=Fedora Asahi Remix branding (COPR @asahi)
+baseurl=${FEDORA_ASAHI_COPR_URL}/fedora-remix-branding/fedora-${FEDORA_ASAHI_RELEASE}-aarch64/
+type=rpm-md
+enabled=1
+gpgcheck=1
+repo_gpgcheck=0
+gpgkey=file://${FEDORA_ASAHI_KEY_DIR}/RPM-GPG-KEY-group_asahi-fedora-remix-branding
+skip_if_unavailable=False
+EOF
+
+	asahi_fedora_repo_check kernel "${FEDORA_ASAHI_COPR_URL}/kernel/fedora-${FEDORA_ASAHI_RELEASE}-aarch64/" "kernel-16k kernel-16k-core"
+	asahi_fedora_repo_check scripts "${FEDORA_ASAHI_COPR_URL}/fedora-remix-scripts/fedora-${FEDORA_ASAHI_RELEASE}-aarch64/" "asahi-platform-metapackage fedora-asahi-remix-scripts"
+	asahi_fedora_repo_check branding "${FEDORA_ASAHI_COPR_URL}/fedora-remix-branding/fedora-${FEDORA_ASAHI_RELEASE}-aarch64/" "asahi-repos fedora-asahi-remix-release"
+	asahi_fedora_repo_check uboot "${FEDORA_ASAHI_COPR_URL}/u-boot/fedora-${FEDORA_ASAHI_RELEASE}-aarch64/" "uboot-images-armv8 uboot-tools"
+
+	asahi_dnf_exclude
+	mkdir -p "${target_dir}/etc/systemd/system"
+	for unit in asahi-setup-swap-firstboot.service asahi-extras-firstboot.service initial-setup.service; do
+		ln -sfn /dev/null "${target_dir}/etc/systemd/system/${unit}"
+	done
+	notice "Fedora Asahi Remix ${FEDORA_ASAHI_RELEASE} repositories are configured; boot packages are excluded"
+}
+
+# shellcheck disable=SC2016
+asahi_profile_verify() {
+	asahi_verify_chroot_commands \
+	'/usr/bin/rpm --version' \
+	'/usr/bin/dnf --version' \
+	'test -f /etc/yum.repos.d/fedora-asahi-remix.repo' \
+	'test -f /usr/share/pki/rpm-gpg/RPM-GPG-KEY-group_asahi-kernel' \
+	'test -f /usr/share/pki/rpm-gpg/RPM-GPG-KEY-group_asahi-u-boot' \
+	'test -L /etc/systemd/system/asahi-extras-firstboot.service' \
+	'grep -q "kernel-16k" /etc/dnf/dnf.conf' \
+	'for p in kernel kernel-core kernel-16k kernel-16k-core update-m1n1 asahi-fwupdate asahi-scripts dracut-asahi uboot-tools m1n1; do if rpm -q "$p" >/dev/null 2>&1; then exit 1; fi; done'
+}

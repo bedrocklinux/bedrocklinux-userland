@@ -1,0 +1,24 @@
+[package]
+name = "brl-asahi"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "GPL-2.0-only"
+description = "ELF page layout validation for Asahi Bedrock"
+
+[[bin]]
+name = "brl-asahi-check-elf"
+path = "src/main.rs"
+
+[lib]
+name = "brl_asahi"
+path = "src/lib.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

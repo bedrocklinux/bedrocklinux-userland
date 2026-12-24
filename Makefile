@@ -847,6 +847,17 @@ crossfs: $(SLASHBR)/libexec/crossfs
 # Use populated $(SLASHBR) to create the installer/updater script
 #
 
+ifeq ($(ARCHITECTURE),aarch64)
+$(BUILD)/userland.tar: $(SLASHBR)/libexec/brl-asahi-check-elf
+
+$(SLASHBR)/libexec/brl-asahi-check-elf: $(COMPLETED)/builddir $(wildcard src/brl-asahi/src/*.rs) src/brl-asahi/Cargo.toml src/brl-asahi/Cargo.lock
+	cd src/brl-asahi && \
+		RUSTFLAGS="-C relocation-model=static -C target-feature=+crt-static -C link-arg=-Wl,-z,max-page-size=65536" \
+		CARGO_TARGET_DIR="$(BUILD)/cargo" \
+		cargo build --release --offline --locked --target aarch64-unknown-linux-gnu
+	cp "$(BUILD)/cargo/aarch64-unknown-linux-gnu/release/brl-asahi-check-elf" "$@"
+endif
+
 $(BUILD)/userland.tar: \
 	$(COMPLETED)/builddir \
 	$(SLASHBR)/bin/strat \

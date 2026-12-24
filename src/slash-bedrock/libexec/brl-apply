@@ -263,9 +263,15 @@ for stratum in $(/bedrock/bin/brl list -ei); do
 	cfg_etcfs "/proc/1/root${root}/etc"
 done
 
-# Configure cross firmware.
-if [ -w /sys/module/firmware_class/parameters/path ] && [ -d /bedrock/cross/firmware ]; then
-	printf "/bedrock/cross/firmware" >/sys/module/firmware_class/parameters/path
+# Asahi drivers request files relative to vendorfw, without the vendor/ prefix
+firmware_param=/sys/module/firmware_class/parameters/path
+if [ -w "${firmware_param}" ]; then
+	vendor_fw="$(asahi_vendor_firmware "" </proc/1/mounts)" || abort "Cannot locate Asahi firmware mount"
+	if [ -n "${vendor_fw}" ]; then
+		printf %s /lib/firmware/vendor >"${firmware_param}" || abort "Cannot set Asahi firmware path"
+	elif [ -d /bedrock/cross/firmware ]; then
+		printf %s /bedrock/cross/firmware >"${firmware_param}" || abort "Cannot set cross firmware path"
+	fi
 fi
 
 # Specify commands which should automatically be restricted in an easily parsed
@@ -398,6 +404,17 @@ if "${need_shell_change}"; then
 	else
 		rm /etc/passwd-
 	fi
+fi
+
+# only expose the fastfetch front-end on Apple Silicon
+fastfetch_link=/bedrock/bin/fastfetch
+fastfetch_target=/bedrock/libexec/asahi-fastfetch
+if /bedrock/libexec/is-apple-silicon; then
+	if [ ! -e "${fastfetch_link}" ] && [ ! -h "${fastfetch_link}" ]; then
+		ln -s "${fastfetch_target}" "${fastfetch_link}" || abort "Cannot link Asahi fastfetch"
+	fi
+elif [ "$(readlink "${fastfetch_link}")" = "${fastfetch_target}" ]; then
+	rm "${fastfetch_link}" || abort "Cannot unlink Asahi fastfetch"
 fi
 
 # Setup pmm front-end.

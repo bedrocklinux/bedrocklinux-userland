@@ -1,0 +1,5 @@
+#!/bedrock/libexec/busybox sh
+busybox=/bedrock/libexec/busybox
+compatible=/sys/firmware/devicetree/base/compatible
+[ "$("$busybox" uname -m)" = aarch64 ] && [ -r "$compatible" ] &&
+	"$busybox" tr '\000' '\n' <"$compatible" | "$busybox" grep -Eq '^apple,t[0-9]+$'

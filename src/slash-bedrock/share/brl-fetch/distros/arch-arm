@@ -95,7 +95,7 @@ setup_pacman() {
 	fi
 }
 
-fetch() {
+arch_arm_fetch() {
 	bootstrap_deps="arch-install-scripts archlinuxarm-keyring"
 
 	step "Downloading package information database"
@@ -147,4 +147,8 @@ fetch() {
 	if LC_ALL=C chroot "${target_dir}" pacman -Q linux >/dev/null 2>&1; then
 		LC_ALL=C chroot "${target_dir}" pacman --noconfirm -R linux
 	fi
+}
+
+fetch() {
+	arch_arm_fetch
 }

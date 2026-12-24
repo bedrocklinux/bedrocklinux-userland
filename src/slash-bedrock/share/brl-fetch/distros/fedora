@@ -70,13 +70,16 @@ bootstrap_deps() {
 	echo "dnf rpm fedora-release filesystem fedora-gpg-keys"
 }
 
-fetch() {
+fedora_fetch() {
 	suffix="releases/${target_release}/Everything/${distro_arch}/os"
 
 	if [ "${target_release}" -lt 42 ]; then
 		step "Downloading package information database"
 		url="$(find_link "${target_mirror}/${suffix}/repodata/" "primary.xml.gz")"
 		download "${url}" "${bootstrap_dir}/primary.xml.gz"
+		if command -v fedora_verify_primary >/dev/null 2>&1; then
+			fedora_verify_primary "${bootstrap_dir}/primary.xml.gz"
+		fi
 
 		step "Extracting package information database"
 		gunzip "${bootstrap_dir}/primary.xml.gz"
@@ -84,6 +87,9 @@ fetch() {
 		step "Downloading package information database"
 		url="$(find_link "${target_mirror}/${suffix}/repodata/" "primary.xml.zst")"
 		download "${url}" "${bootstrap_dir}/primary.xml.zst"
+		if command -v fedora_verify_primary >/dev/null 2>&1; then
+			fedora_verify_primary "${bootstrap_dir}/primary.xml.zst"
+		fi
 
 		step "Extracting package information database"
 		/bedrock/libexec/zstd -d "${bootstrap_dir}/primary.xml.zst"
@@ -190,4 +196,8 @@ fetch() {
 			fi
 		done
 	fi
+}
+
+fetch() {
+	fedora_fetch
 }

@@ -25,7 +25,12 @@ try looking up the information yourself and providing it via flags.
 Operations:
   ${color_sub}<none>                  ${color_term}fetch ${color_sub}[distros]
   ${color_cmd}-L${color_norm},${color_cmd} --list              ${color_norm}list distros ${color_cmd}brl fetch${color_norm} knows how to fetch
-  ${color_cmd}-R${color_norm},${color_cmd} --releases          ${color_norm}list releases ${color_sub}[distros]${color_norm} provide
+"
+	if /bedrock/libexec/is-apple-silicon; then
+		printf "  ${color_cmd}--list-asahi          ${color_norm}list Asahi profiles and why any are unavailable
+"
+	fi
+	printf "  ${color_cmd}-R${color_norm},${color_cmd} --releases          ${color_norm}list releases ${color_sub}[distros]${color_norm} provide
   ${color_cmd}-h${color_norm},${color_cmd} --help${color_norm}              print this message
 
 Flags:
@@ -195,21 +200,79 @@ tear_down_chroot() {
 	umount_r "${dir}"
 }
 
-list_backends() {
-	[ -z "${1:-}" ] && abort "list_backends called with insufficient arguments"
-	for backend in ${backends}; do
-		. "${backend}"
-		if [ "${1}" = "supported" ] && ! check_supported; then
-			continue
-		elif [ "${1}" = "unsupported" ] && check_supported; then
-			continue
+asahi_fetch_require_platform() {
+	if ! asahi_platform_info; then
+		fetch_abort "Asahi profile requires Apple M with 16 KiB pages: ${ASAHI_PLATFORM_ERROR}"
+	fi
+}
+
+asahi_gpgv() {
+	for candidate in /usr/bin/gpgv /bin/gpgv /usr/local/bin/gpgv; do
+		if [ -x "${candidate}" ]; then
+			printf '%s\n' "${candidate}"
+			return 0
 		fi
-		for arch in $(list_architectures); do
-			if [ "${arch}" = "${target_arch}" ]; then
-				printf "${color_strat}%s${color_norm}\\n" "${backend##*/}"
-				break
+	done
+	return 1
+}
+
+asahi_verify_chroot_commands() {
+	setup_chroot "${target_dir}"
+	if ! LANG=C chroot "${target_dir}" /bin/sh -c 'true'; then
+		tear_down_chroot "${target_dir}"
+		fetch_abort "Fetched ${distro} stratum cannot start /bin/sh"
+	fi
+	for command in "$@"; do
+		if ! LANG=C chroot "${target_dir}" /bin/sh -c "${command}" >/dev/null; then
+			tear_down_chroot "${target_dir}"
+			fetch_abort "Fetched ${distro} stratum cannot run: ${command}"
+		fi
+	done
+	tear_down_chroot "${target_dir}"
+}
+
+asahi_validate_fetched_stratum() {
+	if ! [ -x /bedrock/libexec/brl-asahi-check-elf ]; then
+		fetch_abort "Missing Asahi ELF checker"
+	fi
+	notice "Validating ELF page layout"
+	if ! page_size="$(asahi_page_size)"; then
+		fetch_abort "Unable to read the kernel page size"
+	fi
+	if ! /bedrock/libexec/brl-asahi-check-elf check-elf --page-size "${page_size}" "${target_dir}"; then
+		fetch_abort "Fetched stratum contains ELF files incompatible with ${page_size}-byte pages"
+	fi
+	if command -v asahi_profile_verify >/dev/null 2>&1; then
+		asahi_profile_verify
+	fi
+}
+
+list_backends() {
+	for backend in ${backends}; do
+		(
+			. "${backend}"
+			trap - EXIT
+			name="${backend##*/}"
+			if command -v asahi_profile >/dev/null 2>&1; then
+				if "${flag_list_asahi}"; then
+					if ! reason="$(asahi_unavailable_reason)"; then
+						printf "${color_strat}%s${color_norm} ${color_warn}%s${color_norm}\n" "${name}" "${reason}"
+						exit 0
+					fi
+				elif ! "${flag_list}" || ! "${asahi_host}" || ! check_supported; then
+					exit 0
+				fi
+			elif "${flag_list_asahi}" || { "${asahi_host}" && ! "${flag_experimental}"; }; then
+				exit 0
+			elif [ "${1}" = "supported" ] && ! check_supported; then
+				exit 0
+			elif [ "${1}" = "unsupported" ] && check_supported; then
+				exit 0
 			fi
-		done
+			if "${flag_list_asahi}" || list_architectures | grep -Fx "${target_arch}" >/dev/null; then
+				printf "${color_strat}%s${color_norm}\n" "${name}"
+			fi
+		)
 	done
 }
 
@@ -880,6 +943,7 @@ target_arch=""
 target_mirror=""
 
 flag_list=false
+flag_list_asahi=false
 flag_experimental=false
 flag_releases=false
 flag_archs=false
@@ -891,7 +955,7 @@ flag_dont_enable=false
 flag_dont_show=false
 distros=""
 
-OPTL="list,experimental,releases,archs,name:,release:,arch:,mirror:,dont-enable,dont-show"
+OPTL="list,list-asahi,experimental,releases,archs,name:,release:,arch:,mirror:,dont-enable,dont-show"
 OPTO="LXRAn:r:a:m:es"
 eval set -- "$(getopt -q -l "${OPTL}" -- "${OPTO}" "${@}")" || true
 saw_non_positional=false
@@ -900,6 +964,11 @@ while [ -n "${1:-}" ]; do
 	case "${1}" in
 	-L | --list)
 		flag_list=true
+		shift
+		;;
+	--list-asahi)
+		/bedrock/libexec/is-apple-silicon || abort "Unrecognized argument: ${1}"
+		flag_list_asahi=true
 		shift
 		;;
 	-X | --experimental)
@@ -972,6 +1041,17 @@ else
 	target_arch="${system_arch}"
 fi
 
+# shellcheck source=src/slash-bedrock/share/asahi/platform
+. /bedrock/share/asahi/platform
+asahi_host=false
+if "${flag_list_asahi}"; then
+	list_backends all
+	exit_success
+fi
+if "${flag_list}" && asahi_platform_info; then
+	asahi_host=true
+fi
+
 if "${flag_list}" && "${flag_experimental}"; then
 	list_backends "all"
 elif "${flag_list}"; then
@@ -991,7 +1071,12 @@ for distro in ${distros}; do
 	if ! [ -r "${backend}" ]; then
 		abort "Could not find supporting code for \`${distro}\`."
 	fi
+	unset -f asahi_profile asahi_unavailable_reason asahi_profile_check asahi_profile_verify void_bootstrap_check fedora_verify_primary
+	inherited_steps=0
 	. "${backend}"
+	if command -v asahi_profile >/dev/null 2>&1 && ! /bedrock/libexec/is-apple-silicon; then
+		abort "Could not find supporting code for \`${distro}\`."
+	fi
 	unset target_dir
 	unset bootstrap_dir
 	unset cache
@@ -1008,6 +1093,13 @@ for distro in ${distros}; do
 	# If no operation flag has been specified, fetch.  If any has not, do not fetch.
 	if "${flag_list}" || "${flag_experimental}" || "${flag_releases}" || "${flag_archs}"; then
 		continue
+	fi
+
+	if command -v asahi_profile >/dev/null 2>&1; then
+		[ "${target_arch}" = aarch64 ] || abort "Asahi profiles require aarch64"
+		if ! reason="$(asahi_unavailable_reason)"; then
+			abort "${reason}"
+		fi
 	fi
 
 	if check_arch_supported_natively "${target_arch}"; then
@@ -1057,7 +1149,7 @@ for distro in ${distros}; do
 	drop_lock
 
 	steps="$(grep -c "^[[:space:]]*step\>" "${backend}")"
-	steps="$((steps + 9))"
+	steps="$((steps + inherited_steps + 9))"
 	if ! "${flag_dont_show}"; then
 		steps=$((steps + 1))
 	fi
@@ -1082,6 +1174,10 @@ for distro in ${distros}; do
 		target_release="$(pick_release)"
 	fi
 	notice "Using ${color_file}${target_release}${color_norm}"
+
+	if command -v asahi_profile_check >/dev/null 2>&1; then
+		asahi_profile_check
+	fi
 
 	step "Determining mirror"
 	if [ -n "${flag_mirror}" ]; then
@@ -1157,6 +1253,10 @@ for distro in ${distros}; do
 	tear_down_chroot "${target_dir}"
 	less_lethal_rm_rf "${bootstrap_dir}"
 	clear_old_cache
+
+	if command -v asahi_profile >/dev/null 2>&1; then
+		asahi_validate_fetched_stratum
+	fi
 
 	step "Importing users and groups"
 	import_users_and_groups "${target_dir}/etc/passwd" "${target_dir}/etc/group"

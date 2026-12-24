@@ -1,0 +1,67 @@
+#!/bedrock/libexec/busybox sh
+#
+# NixOS Asahi profile
+#
+# Kept unavailable as an explicit prototype gate.  The layer would need a
+# pinned, signed NixOS system closure with verified store paths, profiles and
+# daemon policy.  The NixOS 26.11 channel and cache.nixos.org were checked, but
+# there is no verified Asahi kernel/U-Boot cache and nixos-apple-silicon has no
+# supported stable release for NixOS 26.11.  Bedrock also makes /run and /boot
+# global, so /run/current-system and bootloader activation cannot belong to a
+# stratum.
+#
+# Pinned facts checked on 2026-12-21:
+# - NixOS 26.11 nixpkgs revision 278fc0985ac9e8660f513971a9192699f0b63dd1
+# - Nix 2.36.1 static sha256 ef9cc6767d2ad3043b2d12bb30db54c5bf6ea095581848b42dc643e5bfde47f4
+# - cache.nixos.org key cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=
+# - nixos-apple-silicon main directory has no working binary cache
+#
+# Installing only Nix does not meet the layer requirement, so this profile must
+# not fetch until a reproducible signed closure and its activation policy are
+# verified on Apple M with 16 KiB pages.
+
+# shellcheck source=src/slash-bedrock/share/common-code
+. /bedrock/share/common-code
+
+ASAHI_NIXOS_RELEASE='26.11'
+ASAHI_NIXOS_REASON='NixOS Asahi has no verified signed NixOS system closure; the Asahi kernel/U-Boot cache and stable nixos-apple-silicon release are missing'
+
+asahi_profile() {
+	true
+}
+
+check_supported() {
+	false
+}
+
+default_release() {
+	echo "${ASAHI_NIXOS_RELEASE}"
+}
+
+list_releases() {
+	echo "${ASAHI_NIXOS_RELEASE}"
+}
+
+list_architectures() {
+	echo "aarch64"
+}
+
+brl_arch_to_distro() {
+	case "${1}" in
+	aarch64) echo "aarch64" ;;
+	*) abort "brl does not know how to translate arch \"${1}\" to NixOS format" ;;
+	esac
+}
+
+asahi_unavailable_reason() {
+	echo "${ASAHI_NIXOS_REASON}"
+	return 1
+}
+
+asahi_profile_check() {
+	fetch_abort "${ASAHI_NIXOS_REASON}"
+}
+
+fetch() {
+	fetch_abort "${ASAHI_NIXOS_REASON}"
+}

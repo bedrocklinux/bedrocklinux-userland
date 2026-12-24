@@ -58,6 +58,9 @@ _brl() {
 
 	if [ "${COMP_CWORD}" -eq 1 ]; then
 		opts="${opts} help strat list which fetch"
+		if /bedrock/libexec/is-apple-silicon; then
+			opts="${opts} asahi"
+		fi
 		opts="${opts} remove rename status enable"
 		opts="${opts} disable reename copy hide show"
 		opts="${opts} alias deref update reload"
@@ -113,6 +116,15 @@ _brl() {
 			;;
 		esac
 		;;
+	"asahi")
+		if ! /bedrock/libexec/is-apple-silicon; then
+			COMPREPLY=()
+			return 0
+		fi
+		if [ "${COMP_CWORD}" -eq 2 ]; then
+			opts="info doctor check-elf"
+		fi
+		;;
 	"fetch")
 		# no completion for these flags
 		case "${prev}" in
@@ -128,7 +140,7 @@ _brl() {
 		"-m" | "--mirror")
 			return
 			;;
-		"-l" | "--list")
+		"-L" | "--list" | "--list-asahi")
 			return
 			;;
 		"-x" | "--experimental")
@@ -137,7 +149,11 @@ _brl() {
 		*) ;;
 		esac
 		if [ "${COMP_CWORD}" -eq 2 ]; then
-			opts="${opts} $(_brl_unused_all "-l --list" "${COMP_WORDS[@]}")"
+			local list_flags="-L --list"
+			if /bedrock/libexec/is-apple-silicon; then
+				list_flags="${list_flags} --list-asahi"
+			fi
+			opts="${opts} $(_brl_unused_all "${list_flags}" "${COMP_WORDS[@]}")"
 			opts="${opts} $(_brl_unused_all "-x --experimental" "${COMP_WORDS[@]}")"
 		fi
 		opts="${opts} $(_brl_unused_all "-R --releases" "${COMP_WORDS[@]}")"
