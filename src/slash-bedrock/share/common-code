@@ -1626,7 +1626,18 @@ cfg_crossfs_rm_strata() {
 cfg_etcfs() {
 	mount="${1}"
 
+	# Some software, such as systemd and libstdc++, gets the timezone's name
+	# from what the /etc/localtime symlink says, without following it any
+	# further.  systemd also insists on /usr/share/zoneinfo/<timezone>.  Link
+	# there in strata which have that file.
+	localtime="/bedrock/run/localtime"
+	timezone="$(cfg_value "locale" "timezone")"
+	if [ -n "${timezone}" ] && [ -f "${mount%/etc}/usr/share/zoneinfo/${timezone}" ]; then
+		localtime="/usr/share/zoneinfo/${timezone}"
+	fi
+
 	cfg_preparse | awk \
+		-v"localtime=${localtime}" \
 		-v"fscfg=${mount}/.bedrock-config-filesystem" '
 	# get section
 	/^[ \t\r]*\[.*\][ \t\r]*$/ {
@@ -1671,6 +1682,9 @@ cfg_etcfs() {
 		}
 	}
 	section == "etc-symlinks" {
+		if (key == "localtime" && n_values[1] == "/bedrock/run/localtime") {
+			n_values[1] = localtime
+		}
 		target = "override symlink /"key" "n_values[1]
 		n_targets[++targets_len] = target
 		targets[target] = target

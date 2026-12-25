@@ -56,14 +56,12 @@ fi
 # lock after brl-repair above, as it locks
 lock
 
-# Various fields below manage the timezone.  Timezone information should not be
-# read from /usr/share/zoneinfo because:
-# - It is a local file and different strata could have differing values, which
-# would result in subtle time issues which would be difficult for users to
-# detect or debug.  Using /bedrock/cross ensures a consistent timezone value
-# across all strata.
-# - Some strata may not have a locale zoneinfo database, which means they must
-# look into /bedrock/cross.
+# Various fields below manage the timezone.  /bedrock/run/localtime does not use
+# /usr/share/zoneinfo because some strata may not have a local zoneinfo database,
+# which means they must look into /bedrock/cross.
+#
+# Strata which do have one get an /etc/localtime which links directly into it, as
+# some software does not recognize the timezone otherwise.  See cfg_etcfs().
 #
 # We cannot use TZ=:/etc/localtime or TZ=:/bedrock/cross/zoneinfo/<timezone>
 # because of a bug in chromium and the many programs which build off of
@@ -74,8 +72,7 @@ lock
 # https://chromium-review.googlesource.com/c/chromium/deps/icu/+/1006219/
 #
 # By ensuring TZ is unset, all tested software including chromium, glibc, and
-# musl, fall back to /etc/localtime, which is symlinked (eventually) to
-# /bedrock/cross.
+# musl, fall back to /etc/localtime.
 
 # Set up /etc/localtime
 ln -fns "/bedrock/cross/zoneinfo/$(cfg_value "locale" "timezone")" /bedrock/run/localtime
