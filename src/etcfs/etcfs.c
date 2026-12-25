@@ -22,6 +22,7 @@
 #include <fuse3/fuse_lowlevel.h>
 #include <libgen.h>
 #include <linux/limits.h>
+#include <linux/mount.h>
 #include <pthread.h>
 #include <pwd.h>
 #include <stdio.h>
@@ -291,9 +292,12 @@ static inline int set_caller_permissions(void)
 	 *
 	 * libfuse calls unlink() during shutdown with PID 0 and no request
 	 * for fuse_getgroups() to inspect. Skip the lookup in that case.
+	 *
+	 * Also skip it for root, which may access everything whatever its
+	 * groups are.
 	 */
 	gid_t list[64];
-	if (context->pid == 0 || (rv = fuse_getgroups(ARRAY_LEN(list), list)) < 0) {
+	if (context->pid == 0 || context->uid == 0 || (rv = fuse_getgroups(ARRAY_LEN(list), list)) < 0) {
 		/*
 		 * Kernel requests and callers outside our PID namespace can
 		 * also lack a PID visible in /proc. Clear the worker's
@@ -1725,6 +1729,10 @@ static int m_open(const char *path, struct fuse_file_info *fi)
 		} else {
 			rv = 0;
 			fi->fh = fd;
+			/*
+			 * There is nothing to flush if it cannot be written.
+			 */
+			fi->noflush = (fi->flags & O_ACCMODE) == O_RDONLY;
 		}
 	}
 
@@ -1733,9 +1741,20 @@ static int m_open(const char *path, struct fuse_file_info *fi)
 
 static int m_read(const char *path, char *buf, size_t size, off_t offset, struct fuse_file_info *fi)
 {
-	(void)fi;
-
 	DEBUG("m_read", path);
+
+	/*
+	 * The caller's permissions were checked when it opened the file, so
+	 * read from that.  This can fail, such as with O_DIRECT, which wants an
+	 * aligned buffer.  If so, open the file again below.
+	 */
+	if (fi != NULL && (int)fi->fh >= 0) {
+		ssize_t bytes_read = pread(fi->fh, buf, size, offset);
+		if (bytes_read >= 0) {
+			return bytes_read;
+		}
+	}
+
 	FS_IMP_SETUP(path);
 
 	if (strcmp(rpath, CFG_NAME) == 0) {
@@ -1828,11 +1847,14 @@ static int m_statfs(const char *path, struct statvfs *stbuf)
 static int m_flush(const char *path, struct fuse_file_info *fi)
 {
 	DEBUG("m_flush", path);
-	FS_IMP_SETUP_FD(fi->fh, path, 0);
 
-	rv = close(dup(fi->fh));
-
-	FS_IMP_RETURN(rv);
+	/*
+	 * CFG_NAME has no file descriptor.  Closing one needs no permissions.
+	 */
+	if ((int)fi->fh < 0) {
+		return 0;
+	}
+	return close(dup(fi->fh)) < 0 ? -errno : 0;
 }
 
 /*
@@ -1841,11 +1863,14 @@ static int m_flush(const char *path, struct fuse_file_info *fi)
 static int m_release(const char *path, struct fuse_file_info *fi)
 {
 	DEBUG("m_release", path);
-	FS_IMP_SETUP_FD(fi->fh, path, 0);
 
-	rv = close(fi->fh);
-
-	FS_IMP_RETURN(rv);
+	/*
+	 * CFG_NAME has no file descriptor.  Closing one needs no permissions.
+	 */
+	if ((int)fi->fh < 0) {
+		return 0;
+	}
+	return close(fi->fh) < 0 ? -errno : 0;
 }
 
 /*
@@ -2121,6 +2146,22 @@ static struct fuse_operations m_oper = {
 	.flock = m_flock,
 };
 
+/*
+ * Open a directory such that anything mounted within it is not visible.
+ *
+ * Needs Linux 5.2 or newer.  Returns -1 if unavailable.
+ */
+static int open_below_mounts(const char *const path)
+{
+#if defined SYS_open_tree && defined OPEN_TREE_CLONE
+	return syscall(SYS_open_tree, AT_FDCWD, path, OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC);
+#else
+	(void)path;
+	errno = ENOSYS;
+	return -1;
+#endif
+}
+
 int main(int argc, char *argv[])
 {
 	/*
@@ -2161,8 +2202,15 @@ int main(int argc, char *argv[])
 	}
 	/*
 	 * Get global mount point reference
+	 *
+	 * The global stratum has an etcfs mount of its own here.  Going through
+	 * that as well would make everything take several times as long.
+	 * Instead, look below it with a copy of only the mount it is on.
 	 */
-	int global_root_fd = open(global_root, O_DIRECTORY);
+	int global_root_fd = open_below_mounts(global_root);
+	if (global_root_fd < 0) {
+		global_root_fd = open(global_root, O_DIRECTORY);
+	}
 	const char *const rmntpt = (mntpt && mntpt[1]) ? mntpt + 1 : ".";
 	if ((global_ref_fd = openat(global_root_fd, rmntpt, O_NONBLOCK | O_DIRECTORY)) < 0) {
 		fprintf(stderr, "error: unable to open global mount point\n");
