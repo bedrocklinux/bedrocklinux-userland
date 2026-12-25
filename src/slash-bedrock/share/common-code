@@ -941,6 +941,36 @@ stinit() {
 	/bedrock/bin/strat init "/bedrock/libexec/${cmd}" "${@:-}"
 }
 
+# List processes whose root directory is at or under the given path.  If --init
+# is given, both are as seen from the init stratum.
+procs_in_dir() {
+	if [ "${1:-}" = "--init" ]; then
+		x_stat="stinit busybox stat"
+		shift
+	else
+		x_stat="stat"
+	fi
+
+	# Prints lines like
+	#
+	#     '/proc/1/root' -> '/'
+	#
+	# Processes may end at any time, and so errors are expected.
+	${x_stat} -c "%N" /proc/[0-9]*/root 2>/dev/null | awk -v"dir=${1}" -v"subdir=${1}/" -v"arrow=/root' -> '" '
+		{
+			i = index($0, arrow)
+			if (i == 0) {
+				next
+			}
+			root = substr($0, i + length(arrow))
+			sub(/.$/, "", root)
+			if (root == dir || substr(root, 1, length(subdir)) == subdir) {
+				print substr($0, length("./proc/") + 1, i - length("./proc/") - 1)
+			}
+		}
+	'
+}
+
 # Kill all processes chrooted into the specified directory or a subdirectory
 # thereof.
 #
@@ -948,12 +978,12 @@ stinit() {
 # view.
 kill_chroot_procs() {
 	if [ "${1:-}" = "--init" ]; then
-		x_readlink="stinit busybox readlink"
 		x_realpath="stinit busybox realpath"
+		init_flag="--init"
 		shift
 	else
-		x_readlink="readlink"
 		x_realpath="realpath"
+		init_flag=""
 	fi
 
 	dir="$(${x_realpath} "${1}")"
@@ -966,15 +996,10 @@ kill_chroot_procs() {
 	# between recognition of its parent and killing its parent - try
 	# multiple times to minimize the chance we miss one.
 	for _ in $(seq 1 5); do
-		for pid in $(ps -A -o pid); do
-			root="$(${x_readlink} "/proc/${pid}/root")" || continue
-
-			case "${root}" in
-			"${dir}" | "${dir}/"*)
-				kill "${pid}" 2>/dev/null || true
-				sent_sigterm=true
-				;;
-			esac
+		# shellcheck disable=SC2086
+		for pid in $(procs_in_dir ${init_flag} "${dir}"); do
+			kill "${pid}" 2>/dev/null || true
+			sent_sigterm=true
 		done
 	done
 
@@ -985,14 +1010,9 @@ kill_chroot_procs() {
 		# sleep for a quarter second
 		usleep 250000
 		for _ in $(seq 1 5); do
-			for pid in $(ps -A -o pid); do
-				root="$(${x_readlink} "/proc/${pid}/root")" || continue
-
-				case "${root}" in
-				"${dir}" | "${dir}/"*)
-					kill -9 "${pid}" 2>/dev/null || true
-					;;
-				esac
+			# shellcheck disable=SC2086
+			for pid in $(procs_in_dir ${init_flag} "${dir}"); do
+				kill -9 "${pid}" 2>/dev/null || true
 			done
 		done
 	fi
@@ -1000,15 +1020,10 @@ kill_chroot_procs() {
 	# Unless we were extremely unlucky with kill/spawn race conditions or
 	# zombies, all target processes should be dead.  Check our work just in
 	# case.
-	for pid in $(ps -A -o pid); do
-		root="$(${x_readlink} "/proc/${pid}/root")" || continue
-
-		case "${root}" in
-		"${dir}" | "${dir}/"*)
-			abort "Unable to kill all processes within \"${dir}\"."
-			;;
-		esac
-	done
+	# shellcheck disable=SC2086
+	if [ -n "$(procs_in_dir ${init_flag} "${dir}")" ]; then
+		abort "Unable to kill all processes within \"${dir}\"."
+	fi
 }
 
 # List all mounts on or under a given directory.
