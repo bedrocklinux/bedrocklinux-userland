@@ -470,7 +470,23 @@ pmm_cache_package_manager_db() {
 
 # List all strata irrelevant of their state.
 list_strata() {
-	find /bedrock/strata/ -maxdepth 1 -mindepth 1 -type d -exec basename {} \;
+	for stratum_dir in /bedrock/strata/* /bedrock/strata/.[!.]*; do
+		if [ -d "${stratum_dir}" ] && ! [ -h "${stratum_dir}" ]; then
+			printf "%s\\n" "${stratum_dir##*/}"
+		fi
+	done
+}
+
+# List enabled strata in alphabetical order, as `brl list` does.  With
+# --include-hidden, as `brl list -i` does.
+list_enabled_strata() {
+	for listed in $(list_strata | sort); do
+		if is_enabled "${listed}" && {
+			[ "${1:-}" = "--include-hidden" ] || has_attr "/bedrock/strata/${listed}" "show_list"
+		}; then
+			printf "%s\\n" "${listed}"
+		fi
+	done
 }
 
 # List all aliases irrelevant of their state.
@@ -482,12 +498,20 @@ list_aliases() {
 # is returned.
 deref() {
 	alias="${1}"
+	case "${alias}" in
+	"" | . | .. | */*) ;;
+	*)
+		# Most callers pass a stratum, which is its own name.
+		if [ -d "/bedrock/strata/${alias}" ] && ! [ -h "/bedrock/strata/${alias}" ]; then
+			echo "${alias}"
+			return
+		fi
+		;;
+	esac
 	if ! filepath="$(realpath "/bedrock/strata/${alias}" 2>/dev/null)"; then
 		return 1
-	elif ! name="$(basename "${filepath}")"; then
-		return 1
 	else
-		echo "${name}"
+		echo "${filepath##*/}"
 	fi
 }
 
@@ -650,7 +674,7 @@ enforce_symlinks() {
 }
 
 enforce_shells() {
-	for stratum in $(/bedrock/bin/brl list); do
+	for stratum in $(list_enabled_strata); do
 		root="$(stratum_root --empty "${stratum}")"
 		shells="/proc/1/root${root}/etc/shells"
 		if [ -r "${shells}" ]; then
@@ -659,7 +683,7 @@ enforce_shells() {
 	done | awk -F/ '/^\// {print "/bedrock/cross/bin/"$NF}' |
 		sort | uniq >/bedrock/run/shells
 
-	for stratum in $(/bedrock/bin/brl list); do
+	for stratum in $(list_enabled_strata); do
 		root="$(stratum_root --empty "${stratum}")"
 		shells="/proc/1/root${root}/etc/shells"
 		if ! [ -r "${shells}" ] || [ "$(awk '/^\/bedrock\/cross\/bin\//' "${shells}")" != "$(cat /bedrock/run/shells)" ]; then
@@ -695,13 +719,41 @@ ensure_line() {
 	fi
 }
 
+# Returns success if the file has every one of the given lines.
+has_lines() {
+	file="${1}"
+	shift
+	printf "%s\\n" "${@}" | awk '
+	NR == FNR {
+		if (!($0 in missing)) {
+			missing[$0]
+			count++
+		}
+		next
+	}
+	{
+		sub(/^ +/, "")
+		gsub(/ +/, " ")
+	}
+	$0 in missing {
+		delete missing[$0]
+		count--
+	}
+	END {
+		exit count != 0
+	}
+	' - "${file}"
+}
+
 enforce_id_ranges() {
-	for stratum in $(/bedrock/bin/brl list); do
+	for stratum in $(list_enabled_strata); do
 		# /etc/login.defs is global such that in theory we only need to
 		# update one file.  However, the logic to potentially update
 		# multiple is retained in case it is ever made local.
 		cfg="/bedrock/strata/${stratum}/etc/login.defs"
-		if [ -e "${cfg}" ]; then
+		if [ -e "${cfg}" ] && ! has_lines "${cfg}" \
+			"UID_MIN 1000" "UID_MAX 65534" "SYS_UID_MIN 1" "SYS_UID_MAX 999" \
+			"GID_MIN 1000" "GID_MAX 65534" "SYS_GID_MIN 1" "SYS_GID_MAX 999"; then
 			ensure_line "${cfg}" "^[ \t]*UID_MIN[ \t][ \t]*1000$" "^[ \t]*UID_MIN\>.*$" "UID_MIN 1000"
 			ensure_line "${cfg}" "^[ \t]*UID_MAX[ \t][ \t]*65534$" "^[ \t]*UID_MAX\>.*$" "UID_MAX 65534"
 			ensure_line "${cfg}" "^[ \t]*SYS_UID_MIN[ \t][ \t]*1$" "^[ \t]*SYS_UID_MIN\>.*$" "SYS_UID_MIN 1"
@@ -712,7 +764,9 @@ enforce_id_ranges() {
 			ensure_line "${cfg}" "^[ \t]*SYS_GID_MAX[ \t][ \t]*999$" "^[ \t]*SYS_GID_MAX\>.*$" "SYS_GID_MAX 999"
 		fi
 		cfg="/bedrock/strata/${stratum}/etc/adduser.conf"
-		if [ -e "${cfg}" ]; then
+		if [ -e "${cfg}" ] && ! has_lines "${cfg}" \
+			"FIRST_UID=1000" "LAST_UID=65534" "FIRST_SYSTEM_UID=1" "LAST_SYSTEM_UID=999" \
+			"FIRST_GID=1000" "LAST_GID=65534" "FIRST_SYSTEM_GID=1" "LAST_SYSTEM_GID=999"; then
 			ensure_line "${cfg}" "^FIRST_UID=1000$" "^FIRST_UID=.*$" "FIRST_UID=1000"
 			ensure_line "${cfg}" "^LAST_UID=65534$" "^LAST_UID=.*$" "LAST_UID=65534"
 			ensure_line "${cfg}" "^FIRST_SYSTEM_UID=1$" "^FIRST_SYSTEM_UID=.*$" "FIRST_SYSTEM_UID=1"
@@ -941,6 +995,36 @@ stinit() {
 	/bedrock/bin/strat init "/bedrock/libexec/${cmd}" "${@:-}"
 }
 
+# List processes whose root directory is at or under the given path.  If --init
+# is given, both are as seen from the init stratum.
+procs_in_dir() {
+	if [ "${1:-}" = "--init" ]; then
+		x_stat="stinit busybox stat"
+		shift
+	else
+		x_stat="stat"
+	fi
+
+	# Prints lines like
+	#
+	#     '/proc/1/root' -> '/'
+	#
+	# Processes may end at any time, and so errors are expected.
+	${x_stat} -c "%N" /proc/[0-9]*/root 2>/dev/null | awk -v"dir=${1}" -v"subdir=${1}/" -v"arrow=/root' -> '" '
+		{
+			i = index($0, arrow)
+			if (i == 0) {
+				next
+			}
+			root = substr($0, i + length(arrow))
+			sub(/.$/, "", root)
+			if (root == dir || substr(root, 1, length(subdir)) == subdir) {
+				print substr($0, length("./proc/") + 1, i - length("./proc/") - 1)
+			}
+		}
+	'
+}
+
 # Kill all processes chrooted into the specified directory or a subdirectory
 # thereof.
 #
@@ -948,12 +1032,12 @@ stinit() {
 # view.
 kill_chroot_procs() {
 	if [ "${1:-}" = "--init" ]; then
-		x_readlink="stinit busybox readlink"
 		x_realpath="stinit busybox realpath"
+		init_flag="--init"
 		shift
 	else
-		x_readlink="readlink"
 		x_realpath="realpath"
+		init_flag=""
 	fi
 
 	dir="$(${x_realpath} "${1}")"
@@ -966,15 +1050,10 @@ kill_chroot_procs() {
 	# between recognition of its parent and killing its parent - try
 	# multiple times to minimize the chance we miss one.
 	for _ in $(seq 1 5); do
-		for pid in $(ps -A -o pid); do
-			root="$(${x_readlink} "/proc/${pid}/root")" || continue
-
-			case "${root}" in
-			"${dir}" | "${dir}/"*)
-				kill "${pid}" 2>/dev/null || true
-				sent_sigterm=true
-				;;
-			esac
+		# shellcheck disable=SC2086
+		for pid in $(procs_in_dir ${init_flag} "${dir}"); do
+			kill "${pid}" 2>/dev/null || true
+			sent_sigterm=true
 		done
 	done
 
@@ -985,14 +1064,9 @@ kill_chroot_procs() {
 		# sleep for a quarter second
 		usleep 250000
 		for _ in $(seq 1 5); do
-			for pid in $(ps -A -o pid); do
-				root="$(${x_readlink} "/proc/${pid}/root")" || continue
-
-				case "${root}" in
-				"${dir}" | "${dir}/"*)
-					kill -9 "${pid}" 2>/dev/null || true
-					;;
-				esac
+			# shellcheck disable=SC2086
+			for pid in $(procs_in_dir ${init_flag} "${dir}"); do
+				kill -9 "${pid}" 2>/dev/null || true
 			done
 		done
 	fi
@@ -1000,15 +1074,10 @@ kill_chroot_procs() {
 	# Unless we were extremely unlucky with kill/spawn race conditions or
 	# zombies, all target processes should be dead.  Check our work just in
 	# case.
-	for pid in $(ps -A -o pid); do
-		root="$(${x_readlink} "/proc/${pid}/root")" || continue
-
-		case "${root}" in
-		"${dir}" | "${dir}/"*)
-			abort "Unable to kill all processes within \"${dir}\"."
-			;;
-		esac
-	done
+	# shellcheck disable=SC2086
+	if [ -n "$(procs_in_dir ${init_flag} "${dir}")" ]; then
+		abort "Unable to kill all processes within \"${dir}\"."
+	fi
 }
 
 # List all mounts on or under a given directory.
@@ -1233,12 +1302,68 @@ mount_details() {
 	return
 }
 
+# Read the configuration once and have the functions below use that, rather than
+# read and parse all of it for every item.  Later changes to the file are not
+# noticed.
+cfg_loaded=""
+cfg_index=""
+cfg_load() {
+	cfg_loaded=""
+	cfg_loaded="$(cfg_preparse)"
+	# One line per item:
+	# - {section}key for cfg_keys()
+	# - [section]key=value for cfg_value()
+	# - <section>key=value for each of cfg_values()
+	#
+	# The parsing here must match that in those functions.
+	cfg_index="$(cfg_preparse | awk '
+	/^[ \t\r]*\[.*\][ \t\r]*$/ {
+		sub(/^[ \t\r]*\[[ \t\r]*/, "")
+		sub(/[ \t\r]*\][ \t\r]*$/, "")
+		section = $0
+		in_section = 1
+		next
+	}
+	/=/ && in_section {
+		key = substr($0, 0, index($0, "=")-1)
+		gsub(/[ \t\r]*/, "", key)
+		print "{"section"}"key
+		value = substr($0, index($0, "=")+1)
+		values_len = split(value, values, ",")
+		gsub(/^[ \t\r]*/, "", value)
+		gsub(/[ \t\r]*$/, "", value)
+		print "["section"]"key"="value
+		for (i = 1; i <= values_len; i++) {
+			sub(/^[ \t\r]*/, "", values[i])
+			sub(/[ \t\r]*$/, "", values[i])
+			print "<"section">"key"="values[i]
+		}
+	}')"
+}
+
+# Print what follows the given prefix in every line which starts with it.
+cfg_lookup() (
+	set -f
+	IFS="
+"
+	for item in ${cfg_index}; do
+		case "${item}" in
+		"${1}"*) printf "%s\n" "${item#"${1}"}" ;;
+		esac
+	done
+)
+
 # Pre-parse bedrock.conf:
 #
 # - join any continued lines
 # - strip comments
 # - drop blank lines
 cfg_preparse() {
+	if [ -n "${cfg_loaded}" ]; then
+		printf "%s\\n" "${cfg_loaded}"
+		return
+	fi
+
 	awk -v"RS=" '{
 		# join continued lines
 		gsub(/\\\n/, "")
@@ -1265,6 +1390,11 @@ cfg_sections() {
 
 # Print all bedrock.conf keys in specified section
 cfg_keys() {
+	if [ -n "${cfg_index}" ]; then
+		cfg_lookup "{${1}}"
+		return
+	fi
+
 	cfg_preparse | awk -v"tgt_section=${1}" '
 	/^[ \t\r]*\[.*\][ \t\r]*$/ {
 		sub(/^[ \t\r]*\[[ \t\r]*/, "")
@@ -1282,6 +1412,11 @@ cfg_keys() {
 # Print bedrock.conf value for specified section and key.  Assumes only one
 # value and does not split value.
 cfg_value() {
+	if [ -n "${cfg_index}" ]; then
+		cfg_lookup "[${1}]${2}="
+		return
+	fi
+
 	cfg_preparse | awk -v"tgt_section=${1}" -v"tgt_key=${2}" '
 	/^[ \t\r]*\[.*\][ \t\r]*$/ {
 		sub(/^[ \t\r]*\[[ \t\r]*/, "")
@@ -1305,6 +1440,11 @@ cfg_value() {
 # Print bedrock.conf values for specified section and key.  Expects one or more
 # values in a comma-separated list and splits accordingly.
 cfg_values() {
+	if [ -n "${cfg_index}" ]; then
+		cfg_lookup "<${1}>${2}="
+		return
+	fi
+
 	cfg_preparse | awk -v"tgt_section=${1}" -v"tgt_key=${2}" '
 	/^[ \t\r]*\[.*\][ \t\r]*$/ {
 		sub(/^[ \t\r]*\[[ \t\r]*/, "")
@@ -1344,7 +1484,23 @@ dedup_filter_envvar() {
 		*) envvar="${envvar}:${i}" ;;
 		esac
 	done
-	echo "${envvar}" | sed -e 's/::*/:/g' -e 's/^://' -e 's/:$//'
+	echo "${envvar#:}"
+}
+
+# Print the first value of a variable in the output of `env`.
+env_value() {
+	case "
+${1}" in
+	*"
+${2}="*)
+		env_rest="
+${1}"
+		env_rest="${env_rest#*"
+${2}="}"
+		echo "${env_rest%%"
+"*}"
+		;;
+	esac
 }
 
 # Configure crossfs mount point per bedrock.conf configuration.
@@ -1395,7 +1551,7 @@ cfg_crossfs() {
 	localXDG_DATA_DIRS=''
 	localTERMINFO_DIRS=''
 	localfpath=''
-	for s in $(/bedrock/bin/brl list); do
+	for s in $(list_enabled_strata); do
 		if [ -r "/bedrock/strata/${s}/etc/profile" ]; then
 			out="$(/bedrock/bin/strat -r "${s}" /bin/sh -c '. /etc/profile ; env' 2>/dev/null)" || true
 		else
@@ -1405,18 +1561,18 @@ cfg_crossfs() {
 
 		# shellcheck disable=SC20089
 		envvarmap="${envvarmap}
-		envvarmap[\"${s}:\$PATH\"]=\"$(dedup_filter_envvar "${PREFIX_PATH}:$(echo "${out}" | awk -F= '/^PATH=/{sub(/^PATH=/,"");print;exit}'):${SUFFIX_PATH}")\"
-		envvarmap[\"${s}:\$MANPATH\"]=\"$(dedup_filter_envvar "${PREFIX_MANPATH}:$(echo "${out}" | awk -F= '/^MANPATH=/{sub(/^MANPATH=/,"");print;exit}'):${SUFFIX_MANPATH}")\"
-		envvarmap[\"${s}:\$INFOPATH\"]=\"$(dedup_filter_envvar "${PREFIX_INFOPATH}:$(echo "${out}" | awk -F= '/^INFOPATH=/{sub(/^INFOPATH=/,"");print;exit}'):${SUFFIX_INFOPATH}")\"
-		envvarmap[\"${s}:\$XDG_DATA_DIRS\"]=\"$(dedup_filter_envvar "${PREFIX_XDG_DATA_DIRS}:$(echo "${out}" | awk -F= '/^XDG_DATA_DIRS=/{sub(/^XDG_DATA_DIRS=/,"");print;exit}'):${SUFFIX_XDG_DATA_DIRS}")\"
-		envvarmap[\"${s}:\$TERMINFO_DIRS\"]=\"$(dedup_filter_envvar "${PREFIX_TERMINFO_DIRS}:$(echo "${out}" | awk -F= '/^TERMINFO_DIRS=/{sub(/^TERMINFO_DIRS=/,"");print;exit}'):${SUFFIX_TERMINFO_DIRS}")\"
+		envvarmap[\"${s}:\$PATH\"]=\"$(dedup_filter_envvar "${PREFIX_PATH}:$(env_value "${out}" "PATH"):${SUFFIX_PATH}")\"
+		envvarmap[\"${s}:\$MANPATH\"]=\"$(dedup_filter_envvar "${PREFIX_MANPATH}:$(env_value "${out}" "MANPATH"):${SUFFIX_MANPATH}")\"
+		envvarmap[\"${s}:\$INFOPATH\"]=\"$(dedup_filter_envvar "${PREFIX_INFOPATH}:$(env_value "${out}" "INFOPATH"):${SUFFIX_INFOPATH}")\"
+		envvarmap[\"${s}:\$XDG_DATA_DIRS\"]=\"$(dedup_filter_envvar "${PREFIX_XDG_DATA_DIRS}:$(env_value "${out}" "XDG_DATA_DIRS"):${SUFFIX_XDG_DATA_DIRS}")\"
+		envvarmap[\"${s}:\$TERMINFO_DIRS\"]=\"$(dedup_filter_envvar "${PREFIX_TERMINFO_DIRS}:$(env_value "${out}" "TERMINFO_DIRS"):${SUFFIX_TERMINFO_DIRS}")\"
 		envvarmap[\"${s}:\$fpath\"]=\"$(dedup_filter_envvar "${PREFIX_fpath}:$(echo "${fpath}" | sed 's/ /:/g'):${SUFFIX_fpath}")\"
 		"
-		localPATH="$(dedup_filter_envvar "${localPATH}:$(echo "${out}" | awk -F= '/^PATH=/{sub(/^PATH=/,"");print;exit}')")"
-		localMANPATH="$(dedup_filter_envvar "${localMANPATH}:$(echo "${out}" | awk -F= '/^MANPATH=/{sub(/^MANPATH=/,"");print;exit}')")"
-		localINFOPATH="$(dedup_filter_envvar "${localINFOPATH}:$(echo "${out}" | awk -F= '/^INFOPATH=/{sub(/^INFOPATH=/,"");print;exit}')")"
-		localXDG_DATA_DIRS="$(dedup_filter_envvar "${localXDG_DATA_DIRS}:$(echo "${out}" | awk -F= '/^XDG_DATA_DIRS=/{sub(/^XDG_DATA_DIRS=/,"");print;exit}')")"
-		localTERMINFO_DIRS="$(dedup_filter_envvar "${localTERMINFO_DIRS}:$(echo "${out}" | awk -F= '/^TERMINFO_DIRS=/{sub(/^TERMINFO_DIRS=/,"");print;exit}')")"
+		localPATH="$(dedup_filter_envvar "${localPATH}:$(env_value "${out}" "PATH")")"
+		localMANPATH="$(dedup_filter_envvar "${localMANPATH}:$(env_value "${out}" "MANPATH")")"
+		localINFOPATH="$(dedup_filter_envvar "${localINFOPATH}:$(env_value "${out}" "INFOPATH")")"
+		localXDG_DATA_DIRS="$(dedup_filter_envvar "${localXDG_DATA_DIRS}:$(env_value "${out}" "XDG_DATA_DIRS")")"
+		localTERMINFO_DIRS="$(dedup_filter_envvar "${localTERMINFO_DIRS}:$(env_value "${out}" "TERMINFO_DIRS")")"
 		localfpath="$(dedup_filter_envvar "${localfpath}:$(echo "${fpath}" | sed 's/ /:/g')")"
 	done
 	envvarmap="${envvarmap}

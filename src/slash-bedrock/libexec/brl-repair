@@ -56,9 +56,10 @@ ensure_mnt() {
 	tgt_cmd="${5}"
 
 	details="$(mount_details "${stratum}" "${mnt}")"
-	type="$(echo "${details}" | cut -d: -f1)"
-	global="$(echo "${details}" | cut -d: -f2)"
-	shared="$(echo "${details}" | cut -d: -f3)"
+	type="${details%%:*}"
+	shared="${details##*:}"
+	global="${details#*:}"
+	global="${global%%:*}"
 
 	# If a non-global mount exists, unmount it.
 	if [ "${type}" != "missing" ] && ! "${global}"; then
@@ -255,6 +256,7 @@ min_args "${#}" "1"
 
 require_root
 lock
+cfg_load
 
 strategy="retain"
 strata=""
