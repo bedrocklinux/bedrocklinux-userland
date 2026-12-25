@@ -1248,12 +1248,68 @@ mount_details() {
 	return
 }
 
+# Read the configuration once and have the functions below use that, rather than
+# read and parse all of it for every item.  Later changes to the file are not
+# noticed.
+cfg_loaded=""
+cfg_index=""
+cfg_load() {
+	cfg_loaded=""
+	cfg_loaded="$(cfg_preparse)"
+	# One line per item:
+	# - {section}key for cfg_keys()
+	# - [section]key=value for cfg_value()
+	# - <section>key=value for each of cfg_values()
+	#
+	# The parsing here must match that in those functions.
+	cfg_index="$(cfg_preparse | awk '
+	/^[ \t\r]*\[.*\][ \t\r]*$/ {
+		sub(/^[ \t\r]*\[[ \t\r]*/, "")
+		sub(/[ \t\r]*\][ \t\r]*$/, "")
+		section = $0
+		in_section = 1
+		next
+	}
+	/=/ && in_section {
+		key = substr($0, 0, index($0, "=")-1)
+		gsub(/[ \t\r]*/, "", key)
+		print "{"section"}"key
+		value = substr($0, index($0, "=")+1)
+		values_len = split(value, values, ",")
+		gsub(/^[ \t\r]*/, "", value)
+		gsub(/[ \t\r]*$/, "", value)
+		print "["section"]"key"="value
+		for (i = 1; i <= values_len; i++) {
+			sub(/^[ \t\r]*/, "", values[i])
+			sub(/[ \t\r]*$/, "", values[i])
+			print "<"section">"key"="values[i]
+		}
+	}')"
+}
+
+# Print what follows the given prefix in every line which starts with it.
+cfg_lookup() (
+	set -f
+	IFS="
+"
+	for item in ${cfg_index}; do
+		case "${item}" in
+		"${1}"*) printf "%s\n" "${item#"${1}"}" ;;
+		esac
+	done
+)
+
 # Pre-parse bedrock.conf:
 #
 # - join any continued lines
 # - strip comments
 # - drop blank lines
 cfg_preparse() {
+	if [ -n "${cfg_loaded}" ]; then
+		printf "%s\\n" "${cfg_loaded}"
+		return
+	fi
+
 	awk -v"RS=" '{
 		# join continued lines
 		gsub(/\\\n/, "")
@@ -1280,6 +1336,11 @@ cfg_sections() {
 
 # Print all bedrock.conf keys in specified section
 cfg_keys() {
+	if [ -n "${cfg_index}" ]; then
+		cfg_lookup "{${1}}"
+		return
+	fi
+
 	cfg_preparse | awk -v"tgt_section=${1}" '
 	/^[ \t\r]*\[.*\][ \t\r]*$/ {
 		sub(/^[ \t\r]*\[[ \t\r]*/, "")
@@ -1297,6 +1358,11 @@ cfg_keys() {
 # Print bedrock.conf value for specified section and key.  Assumes only one
 # value and does not split value.
 cfg_value() {
+	if [ -n "${cfg_index}" ]; then
+		cfg_lookup "[${1}]${2}="
+		return
+	fi
+
 	cfg_preparse | awk -v"tgt_section=${1}" -v"tgt_key=${2}" '
 	/^[ \t\r]*\[.*\][ \t\r]*$/ {
 		sub(/^[ \t\r]*\[[ \t\r]*/, "")
@@ -1320,6 +1386,11 @@ cfg_value() {
 # Print bedrock.conf values for specified section and key.  Expects one or more
 # values in a comma-separated list and splits accordingly.
 cfg_values() {
+	if [ -n "${cfg_index}" ]; then
+		cfg_lookup "<${1}>${2}="
+		return
+	fi
+
 	cfg_preparse | awk -v"tgt_section=${1}" -v"tgt_key=${2}" '
 	/^[ \t\r]*\[.*\][ \t\r]*$/ {
 		sub(/^[ \t\r]*\[[ \t\r]*/, "")

@@ -55,6 +55,7 @@ fi
 
 # lock after brl-repair above, as it locks
 lock
+cfg_load
 
 # Various fields below manage the timezone.  Timezone information should not be
 # read from /usr/share/zoneinfo because:

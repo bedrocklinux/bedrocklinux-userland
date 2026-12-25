@@ -255,6 +255,7 @@ min_args "${#}" "1"
 
 require_root
 lock
+cfg_load
 
 strategy="retain"
 strata=""
