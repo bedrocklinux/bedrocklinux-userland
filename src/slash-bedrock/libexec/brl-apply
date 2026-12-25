@@ -123,32 +123,46 @@ br_dedup_envvar() {
 	for i in \${prefix}; do
 		case ":\${envvar}:\${suffix}:" in
 			*":\${i}:"*) ;;
-			*) envvar="\${envvar}:\${i}" ;;
+			*) [ -z "\${i}" ] || envvar="\${envvar}:\${i}" ;;
 		esac
 	done
 	for i in \${suffix}; do
 		case ":\${envvar}:" in
 			*":\${i}:"*) ;;
-			*) envvar="\${envvar}:\${i}" ;;
+			*) [ -z "\${i}" ] || envvar="\${envvar}:\${i}" ;;
 		esac
 	done
-	echo "\${envvar}" | sed -e 's/::*/:/g' -e 's/^://' -e 's/:$//'
+	echo "\${envvar#:}"
 }
 
-for line in \$(
+# Ask every stratum which \`brl list\` shows for the values its own /etc/profile
+# sets, all at the same time.  Once is enough for a given shell, even if several
+# of its startup files get here.
+[ -n "\${br_strata_env:-}" ] || br_strata_env="\$(
 	cd /
-	for s in \$(/bedrock/bin/brl list); do
+	# If bash is reading its own stratum's /etc/profile, that has set these
+	# here already.
+	br_reader=""
+	[ -z "\${BASH_VERSION:-}" ] || eval 'br_reader="\${BASH_SOURCE[1]:-}"'
+	for s in /bedrock/run/enabled_strata/*; do
+		s="\${s##*/}"
 		[ -r "/bedrock/strata/\${s}/etc/profile" ] || continue
-		/bedrock/bin/strat -r "\${s}" /bin/sh -c '
+		[ "\${br_reader}" = "/etc/profile" ] && [ "/bedrock/strata/\${s}" -ef / ] && continue
+		(
+			/bedrock/libexec/getfattr --absolute-names -n user.bedrock.show_list "/bedrock/strata/\${s}" >/dev/null 2>&1 || exit
+			exec /bedrock/bin/strat -r "\${s}" /bin/sh -c '
 		. /etc/profile;
 $(
 	for envvar in ${envvars}; do
 		printf "\t\techo \"%s=\${%s}\";\n" "${envvar}" "${envvar}"
 	done
-) ' &
+) '
+		) &
 	done
 	wait
-); do
+	echo "asked"
+)"
+for line in \$(echo "\${br_strata_env}"); do
 	case "\${line}" in
 $(
 	for envvar in ${envvars}; do
@@ -194,16 +208,16 @@ br_dedup_envvar() {
 	for i in \${prefix}; do
 		case ":\${envvar}:\${suffix}:" in
 			*":\${i}:"*) ;;
-			*) envvar="\${envvar}:\${i}" ;;
+			*) [ -z "\${i}" ] || envvar="\${envvar}:\${i}" ;;
 		esac
 	done
 	for i in \${suffix}; do
 		case ":\${envvar}:" in
 			*":\${i}:"*) ;;
-			*) envvar="\${envvar}:\${i}" ;;
+			*) [ -z "\${i}" ] || envvar="\${envvar}:\${i}" ;;
 		esac
 	done
-	echo "\${envvar}" | sed -e 's/::*/:/g' -e 's/^://' -e 's/:$//'
+	echo "\${envvar#:}"
 }
 
 $(
