@@ -273,7 +273,7 @@ EOF
 cfg_crossfs "/proc/1/root/bedrock/strata/bedrock/bedrock/cross"
 
 # configure etcfs
-for stratum in $(/bedrock/bin/brl list -ei); do
+for stratum in $(list_enabled_strata --include-hidden); do
 	root="$(stratum_root "${stratum}")"
 	cfg_etcfs "/proc/1/root${root}/etc"
 done
@@ -286,14 +286,15 @@ fi
 # Specify commands which should automatically be restricted in an easily parsed
 # format for strat.
 mkdir -p /bedrock/run/restricted_cmds/
-for cmd in $(cfg_values "restriction" "restrict"); do
-	touch "/bedrock/run/restricted_cmds/${cmd}"
+restricted_cmds="$(cfg_values "restriction" "restrict")"
+for cmd in ${restricted_cmds}; do
+	: >>"/bedrock/run/restricted_cmds/${cmd}"
 done
 if echo /bedrock/run/restricted_cmds/* >/dev/null 2>&1; then
 	for file in /bedrock/run/restricted_cmds/*; do
 		found=false
-		for cmd in $(cfg_values "restriction" "restrict"); do
-			if [ "$(basename "${file}")" = "${cmd}" ]; then
+		for cmd in ${restricted_cmds}; do
+			if [ "${file##*/}" = "${cmd}" ]; then
 				found=true
 				break
 			fi
@@ -308,7 +309,7 @@ fi
 if [ -d /bedrock/cross/fonts ]; then
 	(
 		echo "Section \"Files\""
-		find /bedrock/cross/fonts -mindepth 1 -type d -exec echo "    FontPath \"{}\"" \;
+		find /bedrock/cross/fonts -mindepth 1 -type d | sed 's/.*/    FontPath "&"/'
 		echo "EndSection"
 	) >/bedrock/run/xorg-fonts
 fi
@@ -361,7 +362,7 @@ if [ -r /etc/fstab ] && awk '$1$2$3$4$5$6 !~ "#" && $6 != "" && $6 != 0 {x=1} EN
 fi
 
 # Disable SELinux
-for stratum in $(/bedrock/bin/brl list -ei); do
+for stratum in $(list_enabled_strata --include-hidden); do
 	root="$(stratum_root --empty "${stratum}")"
 	seconfig="/proc/1/root${root}/etc/selinux/config"
 	if grep -q '^SELINUX=enforcing' "${seconfig}" 2>/dev/null || grep -q '^SELINUX=permissive' "${seconfig}" 2>/dev/null; then
@@ -375,21 +376,13 @@ done
 # to login when the login software comes from a stratum which does not directly
 # provide the user's configured shell.
 need_shell_change=false
-while read -r line; do
-	shell="$(echo "${line}" | awk -F":" '{print$7}')"
-	subline="$(echo "${line}" | awk -F":" -vOFS=":" '{$7="";print}')"
-	name="$(basename "${shell}")"
-	crosspath="/bedrock/cross/bin/$(basename "${shell}")"
-
-	if echo "${shell}" | grep -q '^/bedrock/cross/'; then
-		true
-	elif ! [ -x "${crosspath}" ]; then
-		true
-	else
+# shellcheck disable=SC2013
+for shell in $(awk -F":" '$7 !~ "^/bedrock/cross/" && !seen[$7]++ {print $7}' /etc/passwd); do
+	if [ -x "/bedrock/cross/bin/${shell##*/}" ]; then
 		need_shell_change=true
 		break
 	fi
-done </etc/passwd
+done
 if "${need_shell_change}"; then
 	cp -a /etc/passwd /etc/passwd-
 	while read -r line; do
@@ -449,7 +442,7 @@ exec /bedrock/libexec/pmm ${pmm_ui} ${file} \"\${@}\""
 fi
 
 # Patch s6 init to skip unmounting /run, as this breaks Bedrock's pre-init setup of /run
-for stratum in $(/bedrock/bin/brl list -ei); do
+for stratum in $(list_enabled_strata --include-hidden); do
 	init="$(realpath "/bedrock/strata/${stratum}/sbin/init")"
 	if ! grep -q "^s6-linux-init" "${init}" 2>/dev/null; then
 		continue
