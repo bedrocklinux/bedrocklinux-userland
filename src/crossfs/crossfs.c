@@ -2180,7 +2180,7 @@ static int m_write(const char *ipath, const char *buf, size_t size, off_t offset
 	 * properly grouped and ordered.
 	 */
 	static char nbuf[PIPE_BUF * 2 + 1];
-	static char nbuf_len;
+	static size_t nbuf_len;
 	static int nbuf_continuation = 0;
 	if (!nbuf_continuation) {
 		nbuf[0] = '\0';
@@ -2202,14 +2202,14 @@ static int m_write(const char *ipath, const char *buf, size_t size, off_t offset
 		if (strchr(nbuf, '\n') == NULL) {
 			nbuf_continuation = 1;
 			rv = size;
-		} else if (size >= CMD_CLEAR_LEN && memcmp(nbuf, CMD_CLEAR, CMD_CLEAR_LEN) == 0) {
+		} else if (nbuf_len >= CMD_CLEAR_LEN && memcmp(nbuf, CMD_CLEAR, CMD_CLEAR_LEN) == 0) {
 			cfg_clear();
 			rv = size;
-		} else if (size >= CMD_ADD_LEN && memcmp(nbuf, CMD_ADD, CMD_ADD_LEN) == 0) {
+		} else if (nbuf_len >= CMD_ADD_LEN && memcmp(nbuf, CMD_ADD, CMD_ADD_LEN) == 0) {
 			if ((rv = cfg_add(nbuf)) >= 0) {
 				rv = size;
 			}
-		} else if (size >= CMD_RM_LEN && memcmp(nbuf, CMD_RM, CMD_RM_LEN) == 0) {
+		} else if (nbuf_len >= CMD_RM_LEN && memcmp(nbuf, CMD_RM, CMD_RM_LEN) == 0) {
 			if ((rv = cfg_rm(nbuf)) >= 0) {
 				rv = size;
 			}
